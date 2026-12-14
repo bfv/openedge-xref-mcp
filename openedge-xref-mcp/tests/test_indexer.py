@@ -115,8 +115,11 @@ def test_watcher_refreshes_index_after_xref_file_is_written(tmp_path: Path):
     index = XrefIndex.build(tmp_path)
     refreshed = Event()
 
-    def refresh() -> None:
-        index.refresh()
+    def refresh(paths: set[str] | None) -> None:
+        if paths is None:
+            index.refresh()
+        else:
+            index.refresh_paths(paths)
         refreshed.set()
 
     watcher = XrefWatcher(tmp_path, refresh, debounce_seconds=0.01)
@@ -129,3 +132,100 @@ def test_watcher_refreshes_index_after_xref_file_is_written(tmp_path: Path):
 
     assert index.programs() == ["./saved.p"]
     assert len(index.find_table_usage("sports2020.Order", "OrderNum")) == 1
+
+
+def test_refresh_paths_updates_only_given_files(tmp_path: Path):
+    file_a = tmp_path / "a.xref"
+    file_b = tmp_path / "b.xref"
+    _write(file_a, "./a.p", "10 RUN b.p")
+    _write(file_b, "./b.p", "10 ACCESS sports2020.Customer Name")
+    index = XrefIndex.build(tmp_path)
+    assert index.find_callers("B.P") == ["./a.p"]
+
+    _write(file_a, "./a.p", "10 RUN c.p")
+    os.utime(file_a, (file_a.stat().st_mtime + 5,) * 2)
+    file_b.unlink()
+    stats = index.refresh_paths([file_a, file_b, tmp_path / "unrelated.txt"])
+
+    assert stats == {"added": 0, "changed": 1, "removed": 1, "unchanged": 0}
+    assert index.find_callers("b.p") == []
+    assert index.find_callers("c.p") == ["./a.p"]
+    assert index.find_callees("./a.p") == ["c.p"]
+    assert index.programs() == ["./a.p"]
+
+
+def test_refresh_paths_ignores_files_outside_root(tmp_path: Path):
+    root = tmp_path / "root"
+    root.mkdir()
+    outside = tmp_path / "outside.xref"
+    _write(outside, "./o.p", "10 ACCESS sports2020.Order OrderNum")
+    index = XrefIndex.build(root)
+
+    assert index.refresh_paths([outside])["added"] == 0
+    assert index.programs() == []
+
+
+def test_same_source_in_two_files_survives_removal_of_one(tmp_path: Path):
+    (tmp_path / "pct0").mkdir()
+    (tmp_path / "pct1").mkdir()
+    file_a = tmp_path / "pct0" / "a.xref"
+    file_b = tmp_path / "pct1" / "a.xref"
+    _write(file_a, "./a.p", "10 RUN x.p")
+    _write(file_b, "./a.p", "10 RUN x.p")
+    index = XrefIndex.build(tmp_path)
+
+    file_a.unlink()
+    index.refresh()
+
+    assert index.find_callees("./a.p") == ["x.p"]
+    assert index.find_callers("x.p") == ["./a.p"]
+    assert index.entry_count == 2
+
+
+def test_queries_return_copies(tmp_path: Path):
+    _write(tmp_path / "a.xref", "./a.p", "10 RUN x.p")
+    index = XrefIndex.build(tmp_path)
+
+    index.find_callers("x.p").clear()
+    index.find_callees("./a.p").clear()
+    index.get_program_entries("./a.p").clear()
+
+    assert index.find_callers("x.p") == ["./a.p"]
+    assert index.find_callees("./a.p") == ["x.p"]
+    assert len(index.get_program_entries("./a.p")) == 2
+
+
+def test_search_matches_detail_and_source_and_respects_limit(tmp_path: Path):
+    _write(tmp_path / "a.xref", "./Alpha.p", "10 ACCESS sports2020.Order OrderNum")
+    _write(tmp_path / "b.xref", "./b.p", "10 ACCESS sports2020.Order OrderNum")
+    index = XrefIndex.build(tmp_path)
+
+    assert {e.source_name for e in index.search("alpha")} == {"./Alpha.p"}
+    assert len(index.search("alpha")) == 2  # every entry of a matching source
+    assert len(index.search("ordernum")) == 2
+    assert len(index.search("ordernum", xref_type="access")) == 2
+    assert len(index.search("ordernum", xref_type="UPDATE")) == 0
+    assert len(index.search("", limit=3)) == 3
+    assert index.search("no such text") == []
+
+
+def test_watcher_picks_up_rename_to_xref(tmp_path: Path):
+    index = XrefIndex.build(tmp_path)
+    refreshed = Event()
+
+    def refresh(paths: set[str] | None) -> None:
+        index.refresh() if paths is None else index.refresh_paths(paths)
+        if index.programs():
+            refreshed.set()
+
+    watcher = XrefWatcher(tmp_path, refresh, debounce_seconds=0.01)
+    watcher.start()
+    try:
+        tmp_file = tmp_path / "out.tmp"
+        _write(tmp_file, "./renamed.p", "10 ACCESS sports2020.Order OrderNum")
+        tmp_file.rename(tmp_path / "out.xref")
+        assert refreshed.wait(timeout=2)
+    finally:
+        watcher.stop()
+
+    assert index.programs() == ["./renamed.p"]

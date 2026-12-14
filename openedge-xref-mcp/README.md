@@ -31,9 +31,12 @@ uv run openedge-xref-mcp --root /path/to/project/xref-output
 ```
 
 The server communicates over stdio, as expected by MCP clients. The root directory
-is scanned recursively for `*.xref` files at startup. It can also be set via the
+is scanned recursively for `*.xref` files at startup; this happens in the
+background, so the server answers the MCP handshake right away. Queries wait until
+the first scan is done; `get_index_status` reports `ready` meanwhile. It can also be set via the
 `OPENEDGE_XREF_ROOT` environment variable. By default, the server watches that
-directory and incrementally reindexes new, updated, or deleted `.xref` files.
+directory and reindexes only the `.xref` files that were created, updated, renamed
+or deleted.
 Use `--no-watch` (or `OPENEDGE_XREF_WATCH=false`) to disable the watcher.
 
 ## Tools
@@ -42,14 +45,18 @@ Use `--no-watch` (or `OPENEDGE_XREF_WATCH=false`) to disable the watcher.
 | --- | --- |
 | `set_xref_root` | Change the scanned root directory and rebuild the index |
 | `refresh_index` | Incrementally re-scan the current root directory |
-| `get_index_status` | Report root directory and index size |
+| `get_index_status` | Report root directory, index size and whether indexing is done |
 | `list_programs` | List all indexed source programs/classes |
-| `get_program_xref` | Return all XREF entries for a program, optionally filtered by type |
-| `find_table_usage` | Find references to a database table (and optionally a field) |
+| `get_program_xref` | Return XREF entries for a program, optionally filtered by type (paged by `limit`) |
+| `find_table_usage` | Find references to a database table, optionally a field (paged by `limit`) |
 | `find_callers` | List callers of a procedure/class/method |
 | `find_callees` | List what a program calls |
 | `list_includes` | List include files used by a program |
-| `search_xref` | Free-text search across all entries |
+| `search_xref` | Free-text search across all entries (paged by `limit`) |
+
+`get_program_xref` and `find_table_usage` return `{"total", "truncated", "results"}`
+and `search_xref` returns `{"truncated", "results"}`. `limit` defaults to 500
+(100 for `search_xref`) and is capped at 5000.
 
 ## Development
 

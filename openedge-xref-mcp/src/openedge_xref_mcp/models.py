@@ -4,6 +4,11 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+CALL_TYPES = frozenset({"RUN", "INVOKE", "NEW"})
+TABLE_REFERENCE_TYPES = frozenset(
+    {"ACCESS", "UPDATE", "CREATE", "DELETE", "REFERENCE", "SEARCH", "SORT-ACCESS"}
+)
+
 
 @dataclass(frozen=True, slots=True)
 class XrefEntry:
@@ -27,16 +32,8 @@ class XrefEntry:
 
     @property
     def is_call(self) -> bool:
-        return self.xref_type in ("RUN", "INVOKE", "NEW")
+        return self.xref_type in CALL_TYPES
 
     @property
     def is_table_reference(self) -> bool:
-        return self.xref_type in (
-            "ACCESS",
-            "UPDATE",
-            "CREATE",
-            "DELETE",
-            "REFERENCE",
-            "SEARCH",
-            "SORT-ACCESS",
-        )
+        return self.xref_type in TABLE_REFERENCE_TYPES
