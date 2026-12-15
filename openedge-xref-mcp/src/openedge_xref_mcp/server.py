@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import gc
 import logging
 import os
 import threading
@@ -14,6 +15,7 @@ from typing import Any, TypeVar
 import anyio.to_thread
 from mcp.server.fastmcp import FastMCP
 
+from .cache import IndexCache, default_cache_dir
 from .indexer import XrefIndex
 from .models import XrefEntry
 from .watcher import XrefWatcher
@@ -24,6 +26,8 @@ mcp = FastMCP("openedge-xref-mcp")
 
 _ROOT_ENV_VAR = "OPENEDGE_XREF_ROOT"
 _WATCH_ENV_VAR = "OPENEDGE_XREF_WATCH"
+_CACHE_ENV_VAR = "OPENEDGE_XREF_CACHE"
+_CACHE_DIR_ENV_VAR = "OPENEDGE_XREF_CACHE_DIR"
 
 DEFAULT_LIMIT = 500
 MAX_LIMIT = 5000
@@ -37,6 +41,7 @@ class _State:
     index: XrefIndex
     watch: bool = False
     watcher: XrefWatcher | None = None
+    cache: IndexCache | None = None
     # set once the initial index build has finished (successfully or not)
     ready: threading.Event = field(default_factory=threading.Event)
     build_error: str | None = None
@@ -95,14 +100,28 @@ def _summary(index: XrefIndex) -> dict[str, Any]:
     }
 
 
+def _populate(index: XrefIndex) -> None:
+    """Fill an empty index: from the on-disk cache plus a refresh, or a full scan."""
+    if _state.cache:
+        _state.cache.populate(index)
+    else:
+        index.refresh()
+    # The index is long-lived: keep later garbage collections from walking it.
+    gc.collect()
+    gc.freeze()
+
+
+def _after_refresh(index: XrefIndex, stats: dict[str, int]) -> None:
+    if _state.cache and (stats["added"] or stats["changed"] or stats["removed"]):
+        _state.cache.schedule_save(index)
+
+
 def _refresh_from_watcher(paths: set[str] | None) -> None:
     _state.ready.wait()
     index = _state.index
-    if paths is None:
-        index.refresh()
-    else:
-        # paths outside the current root (after set_xref_root) are ignored
-        index.refresh_paths(paths)
+    # paths outside the current root (after set_xref_root) are ignored
+    stats = index.refresh() if paths is None else index.refresh_paths(paths)
+    _after_refresh(index, stats)
 
 
 def _start_watcher_locked() -> None:
@@ -118,19 +137,22 @@ def _stop_watcher_locked() -> None:
 
 def _initial_build(index: XrefIndex) -> None:
     try:
-        index.refresh()
+        _populate(index)
         logger.info("Indexed %d .xref files below %s", index.file_count, index.root)
     except Exception as exc:  # keep serving; report through get_index_status
         logger.exception("Building the XREF index failed")
         _state.build_error = f"{type(exc).__name__}: {exc}"
     finally:
         _state.ready.set()
+    if _state.cache and _state.build_error is None:
+        _state.cache.save(index)  # after ready: queries need not wait for the write
 
 
 def _switch_root(root: Path) -> dict[str, Any]:
     # Build the new index completely before swapping: queries keep using the
     # old index meanwhile instead of waiting for (or seeing) a half-built one.
-    new_index = XrefIndex.build(root)
+    new_index = XrefIndex(root)
+    _populate(new_index)
     with _state.lifecycle_lock:
         _stop_watcher_locked()
         _state.root = root
@@ -138,6 +160,8 @@ def _switch_root(root: Path) -> dict[str, Any]:
         _state.build_error = None
         if _state.watch:
             _start_watcher_locked()
+    if _state.cache:
+        _state.cache.schedule_save(new_index, delay=0)
     return _summary(new_index)
 
 
@@ -159,6 +183,7 @@ async def refresh_index() -> dict[str, Any]:
     """Re-scan the current root directory, reparsing only new/changed/removed .xref files."""
     index = await _ready_index()
     stats = await _in_thread(index.refresh)
+    _after_refresh(index, stats)
     return {**_summary(index), **stats}
 
 
@@ -166,6 +191,8 @@ async def refresh_index() -> dict[str, Any]:
 async def get_index_status() -> dict[str, Any]:
     """Return the current root directory, index size and whether indexing has finished."""
     status = {**_summary(_state.index), "ready": _state.ready.is_set()}
+    if _state.cache:
+        status["cache_file"] = str(_state.cache.path_for(_state.index.root))
     if _state.build_error:
         status["error"] = _state.build_error
     return status
@@ -258,6 +285,18 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default=os.environ.get(_WATCH_ENV_VAR, "true").lower() != "false",
         help="Watch for .xref changes and refresh automatically (default: enabled)",
     )
+    parser.add_argument(
+        "--cache",
+        action=argparse.BooleanOptionalAction,
+        default=os.environ.get(_CACHE_ENV_VAR, "true").lower() != "false",
+        help="Keep parsed .xref files in an on-disk cache for fast restarts (default: enabled)",
+    )
+    parser.add_argument(
+        "--cache-dir",
+        type=Path,
+        default=os.environ.get(_CACHE_DIR_ENV_VAR) or default_cache_dir(),
+        help=f"Directory for the on-disk cache (default: {default_cache_dir()})",
+    )
     return parser.parse_args(argv)
 
 
@@ -268,6 +307,7 @@ def main(argv: list[str] | None = None) -> None:
         _state.root = root
         _state.index = XrefIndex(root)
         _state.watch = args.watch
+        _state.cache = IndexCache(Path(args.cache_dir).expanduser()) if args.cache else None
         # Start watching before the first scan so no change is missed; the
         # watcher callback waits until the initial build is done.
         if args.watch:
@@ -279,6 +319,8 @@ def main(argv: list[str] | None = None) -> None:
     finally:
         with _state.lifecycle_lock:
             _stop_watcher_locked()
+        if _state.cache:
+            _state.cache.flush()
 
 
 if __name__ == "__main__":

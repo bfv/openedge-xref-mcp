@@ -13,6 +13,7 @@ from __future__ import annotations
 import re
 import sys
 from collections.abc import Iterable, Iterator
+from functools import lru_cache
 from pathlib import Path
 
 from .models import CALL_TYPES, XrefEntry
@@ -87,13 +88,13 @@ def parse_text(text: str, xref_file: str) -> Iterator[XrefEntry]:
                 and line_number.isdigit()
                 and (xref_type in valid_types or _is_xref_type(xref_type))
             ):
-                yield XrefEntry(
-                    source_name=intern(parts[0]),
-                    file_name=intern(parts[1]),
-                    line_number=int(line_number),
-                    xref_type=intern(xref_type),
-                    detail=parts[4].strip() if len(parts) == 5 else "",
-                    xref_file=xref_file,
+                yield XrefEntry(  # positional: noticeably faster than keywords here
+                    intern(parts[0]),  # source_name
+                    intern(parts[1]),  # file_name
+                    int(line_number),
+                    intern(xref_type),
+                    parts[4].strip() if len(parts) == 5 else "",  # detail
+                    xref_file,
                 )
                 continue
         entry = _parse_line_regex(line, xref_file)
@@ -142,7 +143,12 @@ def extract_table_field(entry: XrefEntry) -> tuple[str | None, str | None]:
     Returns (None, None) when the detail does not look like a table reference
     (for example class property access such as "PUBLIC-PROPERTY foo:Bar").
     """
-    detail = entry.detail
+    return _table_field_from_detail(entry.detail)
+
+
+# The same "table field" details recur across many files; memoize the parsing.
+@lru_cache(maxsize=65536)
+def _table_field_from_detail(detail: str) -> tuple[str | None, str | None]:
     if not detail or ":" in detail.split(" ", 1)[0]:
         return None, None
     first_token = detail.split(",", 1)[0].split(" ", 1)[0]

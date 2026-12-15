@@ -11,16 +11,18 @@ while a refresh is busy. Queries always return fresh lists, never internal state
 
 from __future__ import annotations
 
+import gc
 import os
 import stat
 import threading
 from bisect import bisect_right
 from collections.abc import Collection, Iterable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from itertools import chain, islice
 from pathlib import Path
 
-from .models import XrefEntry
+from .models import CALL_TYPES, TABLE_REFERENCE_TYPES, XrefEntry
 from .parser import extract_call_target, extract_table_field, parse_text
 
 Signature = tuple[int, int]
@@ -29,6 +31,22 @@ Signature = tuple[int, int]
 # file key -> value contributed by that file
 PerFile = dict[str, list[XrefEntry]]
 PerFileSet = dict[str, dict[str, None]]
+
+
+@contextmanager
+def bulk_allocation() -> Iterator[None]:
+    """Pause the cyclic garbage collector while creating many long-lived objects.
+
+    Index data has no reference cycles, but allocating millions of tuples and
+    lists keeps triggering collections that walk the whole (growing) heap.
+    """
+    was_enabled = gc.isenabled()
+    gc.disable()
+    try:
+        yield
+    finally:
+        if was_enabled:
+            gc.enable()
 
 
 def is_xref_path(path: str) -> bool:
@@ -76,24 +94,33 @@ class _FileData:
     by_table_field: PerFile  # _table_field_key(table, field) -> entries
     calls: dict[str, dict[str, None]]  # source -> ordered set of call targets
     includes: dict[str, dict[str, None]]  # source -> ordered set of include names
-    # search support: lowercased details joined by "\n" plus the start offset of each
-    search_blob: str
-    search_offsets: list[int]
     lower_sources: dict[str, str]
+    # Search support, built on first search (not at load time): the lowercased
+    # details joined by "\n", plus the start offset of each entry in that blob.
+    search_blob: str | None = None
+    search_offsets: list[int] | None = None
 
     @classmethod
     def from_entries(cls, path: Path, signature: Signature, entries: list[XrefEntry]) -> _FileData:
+        # Hot path (runs for every entry on build and on cache load): look up the
+        # type once and test it against the sets instead of via the properties.
         by_source: PerFile = {}
         by_table: PerFile = {}
         by_table_field: PerFile = {}
         calls: dict[str, dict[str, None]] = {}
         includes: dict[str, dict[str, None]] = {}
-        lowered: list[str] = []
+        table_types, call_types = TABLE_REFERENCE_TYPES, CALL_TYPES
+        last_source: str | None = None
+        source_entries: list[XrefEntry] = []
         for entry in entries:
-            by_source.setdefault(entry.source_name, []).append(entry)
-            lowered.append(entry.detail.lower())
+            source = entry.source_name
+            if source is not last_source:
+                source_entries = by_source.setdefault(source, [])
+                last_source = source
+            source_entries.append(entry)
 
-            if entry.is_table_reference:
+            xref_type = entry.xref_type
+            if xref_type in table_types:
                 table, field_name = extract_table_field(entry)
                 if table:
                     table_key = table.lower()
@@ -104,20 +131,18 @@ class _FileData:
                         if field_name:
                             field_key = _table_field_key(key, field_name)
                             by_table_field.setdefault(field_key, []).append(entry)
-            elif entry.is_include:
+            elif xref_type == "INCLUDE":
                 include_name = entry.detail.strip()
                 if include_name:
-                    includes.setdefault(entry.source_name, {})[include_name] = None
-            elif entry.is_call:
+                    includes.setdefault(source, {})[include_name] = None
+            elif xref_type in call_types:
                 target = extract_call_target(entry)
                 if target:
-                    calls.setdefault(entry.source_name, {})[target] = None
+                    calls.setdefault(source, {})[target] = None
 
-        offsets: list[int] = []
-        position = 0
-        for text in lowered:
-            offsets.append(position)
-            position += len(text) + 1
+        if len(by_source) == 1:
+            # the usual case: one source per file; share the list instead of copying it
+            by_source[next(iter(by_source))] = entries
         return cls(
             path=path,
             signature=signature,
@@ -127,16 +152,26 @@ class _FileData:
             by_table_field=by_table_field,
             calls=calls,
             includes=includes,
-            search_blob="\n".join(lowered),
-            search_offsets=offsets,
             lower_sources={source: source.lower() for source in by_source},
         )
 
     def detail_matches(self, needle: str) -> Iterator[int]:
-        """Indices of entries whose lowercased detail contains needle, in order."""
-        if "\n" in needle:
+        """Indices of entries whose lowercased detail contains needle, in order.
+
+        Callers must hold the index lock (the search blob is built lazily).
+        """
+        if "\n" in needle or not self.entries:
             return
+        if self.search_blob is None:
+            lowered = [entry.detail.lower() for entry in self.entries]
+            offsets: list[int] = []
+            position = 0
+            for text in lowered:
+                offsets.append(position)
+                position += len(text) + 1
+            self.search_blob, self.search_offsets = "\n".join(lowered), offsets
         blob, offsets = self.search_blob, self.search_offsets
+        assert offsets is not None
         last = len(offsets) - 1
         pos = blob.find(needle)
         while pos != -1:
@@ -176,12 +211,42 @@ class XrefIndex:
         self._includes: dict[str, PerFileSet] = {}
         self._called_by: dict[str, dict[str, int]] = {}  # lower(target) -> caller -> refcount
         self._entry_count = 0
+        # bumped on every change, so callers (the on-disk cache) can tell if they are behind
+        self._version = 0
 
     @classmethod
     def build(cls, root: Path) -> XrefIndex:
         index = cls(root=root)
         index.refresh()
         return index
+
+    # ------------------------------------------------------------ persistence
+
+    @property
+    def version(self) -> int:
+        return self._version
+
+    def snapshot(self) -> tuple[int, dict[str, tuple[Signature, list[XrefEntry]]]]:
+        """(version, {xref file: (signature, entries)}) for saving the index elsewhere."""
+        with self._lock:
+            return self._version, {key: (d.signature, d.entries) for key, d in self._files.items()}
+
+    def seed(self, files: dict[str, tuple[Signature, list[XrefEntry]]]) -> None:
+        """Load previously parsed files without reading them.
+
+        Follow with refresh(): it reparses every file whose signature differs and
+        drops files that no longer exist, so stale seed data never survives.
+        """
+        with bulk_allocation():
+            prepared = {
+                key: _FileData.from_entries(Path(key), signature, entries)
+                for key, (signature, entries) in files.items()
+            }
+        with self._lock:
+            for key, data in prepared.items():
+                self._remove_file(key)
+                self._add_file(key, data)
+            self._version += 1
 
     # ------------------------------------------------------------------ refresh
 
@@ -235,13 +300,14 @@ class XrefIndex:
         # reading, so a file that changes while being read is picked up next time.
         parsed: dict[str, _FileData] = {}
         vanished: set[str] = set()
-        for key in sorted(stale):
-            text = _read_text(key)
-            if text is None:
-                vanished.add(key)
-                continue
-            entries = list(parse_text(text, key))
-            parsed[key] = _FileData.from_entries(Path(key), stale[key], entries)
+        with bulk_allocation():
+            for key in sorted(stale):
+                text = _read_text(key)
+                if text is None:
+                    vanished.add(key)
+                    continue
+                entries = list(parse_text(text, key))
+                parsed[key] = _FileData.from_entries(Path(key), stale[key], entries)
 
         removed = set(removed) | {key for key in vanished if key in known}
         with self._lock:
@@ -249,6 +315,8 @@ class XrefIndex:
                 self._remove_file(key)
             for key, data in parsed.items():
                 self._add_file(key, data)
+            if removed or parsed:
+                self._version += 1
 
         added = sum(1 for key in parsed if key not in known)
         changed = len(parsed) - added

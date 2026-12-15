@@ -31,13 +31,22 @@ uv run openedge-xref-mcp --root /path/to/project/xref-output
 ```
 
 The server communicates over stdio, as expected by MCP clients. The root directory
-is scanned recursively for `*.xref` files at startup; this happens in the
-background, so the server answers the MCP handshake right away. Queries wait until
-the first scan is done; `get_index_status` reports `ready` meanwhile. It can also be set via the
-`OPENEDGE_XREF_ROOT` environment variable. By default, the server watches that
-directory and reindexes only the `.xref` files that were created, updated, renamed
-or deleted.
+can also be set via the `OPENEDGE_XREF_ROOT` environment variable. It is scanned
+recursively for `*.xref` files at startup; this happens in the background, so the
+server answers the MCP handshake right away. Queries wait until the first scan is
+done; `get_index_status` reports `ready` meanwhile. By default, the server watches
+that directory and reindexes only the `.xref` files that were created, updated,
+renamed or deleted.
 Use `--no-watch` (or `OPENEDGE_XREF_WATCH=false`) to disable the watcher.
+
+Parsed `.xref` files are kept in an on-disk cache, so a restart only reparses
+files that changed (detected by modification time and size) instead of the whole
+tree. The cache is a JSON file per root directory in the user's cache directory
+(`%LOCALAPPDATA%\openedge-xref-mcp\cache` on Windows, `~/.cache/openedge-xref-mcp`
+on Linux). Use `--cache-dir` (or `OPENEDGE_XREF_CACHE_DIR`) to choose another
+location and `--no-cache` (or `OPENEDGE_XREF_CACHE=false`) to disable it. A
+missing, outdated or damaged cache is ignored and rebuilt. `get_index_status`
+shows which cache file is used.
 
 ## Tools
 
