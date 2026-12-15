@@ -2,15 +2,22 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from typing import NamedTuple
+
+CALL_TYPES = frozenset({"RUN", "INVOKE", "NEW"})
+TABLE_REFERENCE_TYPES = frozenset(
+    {"ACCESS", "UPDATE", "CREATE", "DELETE", "REFERENCE", "SEARCH", "SORT-ACCESS"}
+)
 
 
-@dataclass(frozen=True, slots=True)
-class XrefEntry:
+class XrefEntry(NamedTuple):
     """A single line of a COMPILE ... XREF output file.
 
     Format (whitespace separated, see COMPILE statement docs):
         source-name file-name line-number xref-type xref-information
+
+    A NamedTuple rather than a frozen dataclass: an index holds millions of
+    these, and tuple construction is about three times faster.
     """
 
     source_name: str
@@ -27,16 +34,8 @@ class XrefEntry:
 
     @property
     def is_call(self) -> bool:
-        return self.xref_type in ("RUN", "INVOKE", "NEW")
+        return self.xref_type in CALL_TYPES
 
     @property
     def is_table_reference(self) -> bool:
-        return self.xref_type in (
-            "ACCESS",
-            "UPDATE",
-            "CREATE",
-            "DELETE",
-            "REFERENCE",
-            "SEARCH",
-            "SORT-ACCESS",
-        )
+        return self.xref_type in TABLE_REFERENCE_TYPES
