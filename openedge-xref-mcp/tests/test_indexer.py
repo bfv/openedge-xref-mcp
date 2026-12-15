@@ -55,8 +55,7 @@ def test_search():
 
 def _write(path: Path, source_name: str, line: str) -> None:
     path.write_text(
-        f"{source_name} {source_name} 1 COMPILE {source_name}\n"
-        f"{source_name} {source_name} {line}\n"
+        f"{source_name} {source_name} 1 COMPILE {source_name}\n{source_name} {source_name} {line}\n"
     )
 
 

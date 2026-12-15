@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import re
 import sys
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterator
 from functools import lru_cache
 from pathlib import Path
 
@@ -105,13 +105,6 @@ def parse_text(text: str, xref_file: str) -> Iterator[XrefEntry]:
 def parse_file(path: Path, xref_file: str | None = None) -> list[XrefEntry]:
     text = path.read_text(encoding="utf-8", errors="replace")
     return list(parse_text(text, xref_file if xref_file is not None else str(path)))
-
-
-def parse_files(paths: Iterable[Path]) -> list[XrefEntry]:
-    entries: list[XrefEntry] = []
-    for path in paths:
-        entries.extend(parse_file(path))
-    return entries
 
 
 _DB_TABLE_FIELD_RE = re.compile(

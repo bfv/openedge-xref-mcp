@@ -12,6 +12,7 @@ while a refresh is busy. Queries always return fresh lists, never internal state
 from __future__ import annotations
 
 import gc
+import logging
 import os
 import stat
 import threading
@@ -24,6 +25,11 @@ from pathlib import Path
 
 from .models import CALL_TYPES, TABLE_REFERENCE_TYPES, XrefEntry
 from .parser import extract_call_target, extract_table_field, parse_text
+
+logger = logging.getLogger(__name__)
+
+DEFAULT_MAX_FILE_SIZE = 64 * 1024 * 1024
+""".xref files above this size are skipped rather than read into memory."""
 
 Signature = tuple[int, int]
 """(st_mtime_ns, st_size) of an .xref file, used to detect changes."""
@@ -199,8 +205,9 @@ def _unlink(index: dict[str, dict], key: str, file_key: str) -> None:
 
 
 class XrefIndex:
-    def __init__(self, root: Path) -> None:
+    def __init__(self, root: Path, max_file_size: int | None = DEFAULT_MAX_FILE_SIZE) -> None:
         self.root = root
+        self.max_file_size = max_file_size
         self._lock = threading.RLock()  # guards all index state below
         self._refresh_lock = threading.Lock()  # serializes refreshes
         self._files: dict[str, _FileData] = {}
@@ -302,12 +309,24 @@ class XrefIndex:
         vanished: set[str] = set()
         with bulk_allocation():
             for key in sorted(stale):
+                signature = stale[key]
+                if self.max_file_size is not None and signature[1] > self.max_file_size:
+                    # Keep an empty record with its signature, so the file is not
+                    # retried (and warned about) on every refresh until it changes.
+                    logger.warning(
+                        "Skipping %s: %d bytes exceeds the %d byte limit",
+                        key,
+                        signature[1],
+                        self.max_file_size,
+                    )
+                    parsed[key] = _FileData.from_entries(Path(key), signature, [])
+                    continue
                 text = _read_text(key)
                 if text is None:
                     vanished.add(key)
                     continue
                 entries = list(parse_text(text, key))
-                parsed[key] = _FileData.from_entries(Path(key), stale[key], entries)
+                parsed[key] = _FileData.from_entries(Path(key), signature, entries)
 
         removed = set(removed) | {key for key in vanished if key in known}
         with self._lock:
@@ -393,7 +412,9 @@ class XrefIndex:
         with self._lock:
             return sorted(self._by_source)
 
-    def get_program_entries(self, source_name: str, xref_type: str | None = None) -> list[XrefEntry]:
+    def get_program_entries(
+        self, source_name: str, xref_type: str | None = None
+    ) -> list[XrefEntry]:
         with self._lock:
             entries = chain.from_iterable(self._by_source.get(source_name, {}).values())
             if xref_type:
@@ -413,13 +434,19 @@ class XrefIndex:
 
     def find_callees(self, source_name: str) -> list[str]:
         with self._lock:
-            return list(dict.fromkeys(chain.from_iterable(self._calls.get(source_name, {}).values())))
+            return list(
+                dict.fromkeys(chain.from_iterable(self._calls.get(source_name, {}).values()))
+            )
 
     def get_includes(self, source_name: str) -> list[str]:
         with self._lock:
-            return list(dict.fromkeys(chain.from_iterable(self._includes.get(source_name, {}).values())))
+            return list(
+                dict.fromkeys(chain.from_iterable(self._includes.get(source_name, {}).values()))
+            )
 
-    def search(self, text: str, xref_type: str | None = None, limit: int | None = None) -> list[XrefEntry]:
+    def search(
+        self, text: str, xref_type: str | None = None, limit: int | None = None
+    ) -> list[XrefEntry]:
         """Case-insensitive substring search in source name and detail.
 
         Stops as soon as `limit` matches are found.

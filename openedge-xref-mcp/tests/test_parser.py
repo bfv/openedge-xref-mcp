@@ -67,7 +67,7 @@ def test_fast_path_matches_regex_parser():
     lines = [
         "./a.p ./a.p 12 ACCESS sports2020.Order OrderNum",
         "./a.p ./a.p 1 BLOCK-LEVEL ON ERROR UNDO, THROW",
-        "./a.p  ./a.p\t7   STRING   \"two  spaces\"   Format 8 Left Translatable  ",
+        './a.p  ./a.p\t7   STRING   "two  spaces"   Format 8 Left Translatable  ',
         "./a.p ./a.p 3 COMPILE",
         './a.p ./a.p 4 STRING"glued" Format',
         "./a.p ./a.p x12 ACCESS no-line-number",

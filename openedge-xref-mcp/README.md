@@ -21,7 +21,7 @@ index that can answer questions such as:
 ## Setup
 
 ```bash
-uv sync --extra dev
+uv sync
 ```
 
 ## Running
@@ -48,11 +48,34 @@ location and `--no-cache` (or `OPENEDGE_XREF_CACHE=false`) to disable it. A
 missing, outdated or damaged cache is ignored and rebuilt. `get_index_status`
 shows which cache file is used.
 
+### Options
+
+| Option | Environment variable | Default |
+| --- | --- | --- |
+| `--root DIR` | `OPENEDGE_XREF_ROOT` | current directory |
+| `--watch` / `--no-watch` | `OPENEDGE_XREF_WATCH` | enabled |
+| `--cache` / `--no-cache` | `OPENEDGE_XREF_CACHE` | enabled |
+| `--cache-dir DIR` | `OPENEDGE_XREF_CACHE_DIR` | user cache directory |
+| `--allow-root DIR` (repeatable) | `OPENEDGE_XREF_ALLOWED_ROOTS` (separated by `os.pathsep`: `;` on Windows, `:` elsewhere) | only `--root` |
+| `--max-file-size BYTES` | `OPENEDGE_XREF_MAX_FILE_SIZE` | 64 MiB (`0` = no limit) |
+
+Boolean environment variables accept `false`, `0`, `no` or `off` to disable.
+
+### Security
+
+- `set_xref_root` can only switch to `--root`, a directory below it, or a directory
+  given with `--allow-root` (and below). Symlinks are resolved before the check.
+  This keeps a client (or a prompt-injected model) from making the server scan
+  arbitrary directories.
+- `.xref` files larger than `--max-file-size` are skipped instead of read into memory.
+- Results report `xref_file` relative to the indexed root, not as an absolute path.
+- The cache is JSON, so a damaged or tampered cache file cannot execute code.
+
 ## Tools
 
 | Tool | Description |
 | --- | --- |
-| `set_xref_root` | Change the scanned root directory and rebuild the index |
+| `set_xref_root` | Switch to another (allowed) root directory and rebuild the index |
 | `refresh_index` | Incrementally re-scan the current root directory |
 | `get_index_status` | Report root directory, index size and whether indexing is done |
 | `list_programs` | List all indexed source programs/classes |
@@ -65,11 +88,15 @@ shows which cache file is used.
 
 `get_program_xref` and `find_table_usage` return `{"total", "truncated", "results"}`
 and `search_xref` returns `{"truncated", "results"}`. `limit` defaults to 500
-(100 for `search_xref`) and is capped at 5000.
+(100 for `search_xref`) and is capped at 5000. Every tool publishes an output
+schema. `xref_file` is relative to the indexed root.
 
 ## Development
 
 ```bash
 uv run pytest
 uv run ruff check .
+uv run ruff format .
 ```
+
+CI runs the same checks on Linux and Windows with Python 3.11 and 3.14.

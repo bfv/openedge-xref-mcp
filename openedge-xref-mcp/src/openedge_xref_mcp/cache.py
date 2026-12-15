@@ -99,7 +99,10 @@ def _decode_files(files: dict[str, Any], root: str) -> CachedFiles:
 
 def save(path: Path, root: Path, files: CachedFiles) -> None:
     """Write the cache atomically (temp file + rename), so readers never see half a file."""
-    payload = {"header": _header(root), "files": {key: _encode_file(sig, entries) for key, (sig, entries) in files.items()}}
+    payload = {
+        "header": _header(root),
+        "files": {key: _encode_file(sig, entries) for key, (sig, entries) in files.items()},
+    }
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
     try:
@@ -160,7 +163,10 @@ class IndexCache:
         stats = index.refresh()
         logger.info(
             "XREF index for %s ready in %.1fs (%d files from cache, %s)",
-            index.root, time.perf_counter() - started, len(cached or ()), stats,
+            index.root,
+            time.perf_counter() - started,
+            len(cached or ()),
+            stats,
         )
         if cached:
             with self._lock:
