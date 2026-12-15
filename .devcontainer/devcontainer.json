@@ -4,7 +4,7 @@
     "dockerfile": "Dockerfile"
   },
   "remoteUser": "vscode",
-  "postCreateCommand": "uv sync --directory openedge-xref-mcp --extra dev",
+  "postCreateCommand": "uv sync --directory openedge-xref-mcp",
   "customizations": {
     "vscode": {
       "settings": {
