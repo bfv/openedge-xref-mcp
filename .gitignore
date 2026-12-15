@@ -216,3 +216,7 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# OpenEdge builder state of the example project; only the .xref output is sample data
+examples/.builder/*
+!examples/.builder/.pct0/
