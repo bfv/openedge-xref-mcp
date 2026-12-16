@@ -265,8 +265,12 @@ class XrefIndex:
         with self._lock:
             return self._version, {key: (d.signature, d.entries) for key, d in self._files.items()}
 
-    def seed(self, files: dict[str, tuple[Signature, list[XrefEntry]]]) -> None:
-        """Load previously parsed files without reading them.
+    def seed(
+        self,
+        files: dict[str, tuple[Signature, list[XrefEntry]]],
+        remove: Collection[str] = (),
+    ) -> None:
+        """Load previously parsed files without reading them, and drop those in `remove`.
 
         Follow with refresh(): it reparses every file whose signature differs and
         drops files that no longer exist, so stale seed data never survives.
@@ -277,6 +281,8 @@ class XrefIndex:
                 for key, (signature, entries) in files.items()
             }
         with self._lock:
+            for key in remove:
+                self._remove_file(key)
             for key, data in prepared.items():
                 self._remove_file(key)
                 self._add_file(key, data)

@@ -14,9 +14,18 @@ from mcp.server.fastmcp import Context, FastMCP
 from typing_extensions import TypedDict  # pydantic requires it on Python < 3.12
 
 from .cache import default_cache_dir
+from .exchange import DEFAULT_EXPORT_NAME
 from .indexer import DEFAULT_MAX_FILE_SIZE, CallSite
 from .models import XrefEntry
-from .service import IndexStatus, IndexSummary, RefreshResult, ServiceConfig, XrefService
+from .service import (
+    ExportResult,
+    ImportResult,
+    IndexStatus,
+    IndexSummary,
+    RefreshResult,
+    ServiceConfig,
+    XrefService,
+)
 
 SERVER_NAME = "openedge-xref-mcp"
 
@@ -149,13 +158,43 @@ async def set_xref_root(path: str, ctx: Context) -> IndexSummary:
 
 
 async def refresh_index(ctx: Context) -> RefreshResult:
-    """Re-scan the current root directory, reparsing only new/changed/removed .xref files."""
+    """Re-scan the current root directory, reparsing only new/changed/removed .xref files.
+
+    After import_xref, this reads the export file again instead.
+    """
     return await _in_thread(_service(ctx).refresh)
 
 
 async def get_index_status(ctx: Context) -> IndexStatus:
     """Return the current root directory, index size and whether indexing has finished."""
     return _service(ctx).status()
+
+
+async def export_xref(
+    ctx: Context, path: str = DEFAULT_EXPORT_NAME, exclude_types: list[str] | None = None
+) -> ExportResult:
+    """Export all XREF information to one file, for use on a machine without OpenEdge.
+
+    `path` must end in .json, or in .json.gz for a much smaller, compressed file. A
+    relative path starts at the OpenEdge project directory (or else the root directory).
+    With the default name, a server that finds no .xref files loads the file by itself;
+    any other name needs import_xref. An earlier export is overwritten, other files are not.
+
+    `exclude_types` leaves out xref-types, e.g. ["STRING"] to keep texts from the source
+    code out of a file that is shared with others.
+    """
+    return await _in_thread(_service(ctx).export_index, path, exclude_types or ())
+
+
+async def import_xref(ctx: Context, path: str | None = None) -> ImportResult:
+    """Load XREF information from a file made by export_xref, replacing the current index.
+
+    Without `path`, the default file (.openedge-xref.json or .openedge-xref.json.gz) is
+    used. A relative path starts at the OpenEdge project directory (or else the root
+    directory). The import lasts until the server restarts; set_xref_root returns to
+    .xref files.
+    """
+    return await _in_thread(_service(ctx).import_index, path)
 
 
 async def list_programs(ctx: Context) -> list[str]:
@@ -254,6 +293,8 @@ TOOLS = (
     set_xref_root,
     refresh_index,
     get_index_status,
+    export_xref,
+    import_xref,
     list_programs,
     get_program_xref,
     find_table_usage,

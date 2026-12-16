@@ -6,11 +6,20 @@ import codecs
 import json
 import logging
 import os
+from pathlib import Path
 
 logger = logging.getLogger(__name__)
 
 PROJECT_FILE = "openedge-project.json"
 DEFAULT_ENCODING = "utf-8"
+
+
+def find_project_dir(directory: Path) -> Path | None:
+    """The nearest directory at or above `directory` that holds an openedge-project.json."""
+    for candidate in (directory, *directory.parents):
+        if (candidate / PROJECT_FILE).is_file():
+            return candidate
+    return None
 
 
 class EncodingResolver:

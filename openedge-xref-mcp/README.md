@@ -56,6 +56,34 @@ value in the nearest `openedge-project.json` in or above the directory of the fi
 UTF-8 is assumed. After changing `charset`, call `refresh_index` or restart the
 server; the files involved are then reparsed.
 
+### Use without OpenEdge (export and import)
+
+Only the OpenEdge compiler can create `.xref` files, but the server itself does not
+need OpenEdge. To query a code base on a machine without it, move the index there in
+one file:
+
+1. On the machine with the `.xref` files, ask for example: *"Export the xref
+   information to .openedge-xref.json.gz"* (`export_xref`).
+2. Copy that file to the project directory on the other machine, or commit it.
+3. Start the server there. If it finds no `.xref` files below the root, it loads
+   `.openedge-xref.json` or else `.openedge-xref.json.gz` by itself. A file with
+   another name is loaded on request: *"Import the xref information from
+   blabla.json"* (`import_xref`). Such an import lasts until the server restarts.
+
+Relative paths, and the default file, are looked up in the directory of the nearest
+`openedge-project.json` in or above the root, or in the root itself without such a
+project file. So with `--root .builder/.pct0` the export ends up in the project
+directory; the same configuration also works where the build directory does not exist.
+
+- The file is JSON; with a name ending in `.json.gz` it is compressed, which makes it
+  much smaller.
+- An export is a snapshot. `get_index_status` shows `imported_from` and `exported_at`.
+  After replacing the file, call `refresh_index` to read it again.
+- If there are `.xref` files, those are used at startup and the default file is ignored.
+  After an import, `set_xref_root` returns to `.xref` files.
+- An export contains names of tables, fields and programs, and literal texts from the
+  source code. Exclude the latter with `exclude_types: ["STRING"]` before sharing it.
+
 ### Options
 
 | Option | Environment variable | Default |
@@ -75,6 +103,9 @@ Boolean environment variables accept `false`, `0`, `no` or `off` to disable.
   given with `--allow-root` (and below). Symlinks are resolved before the check.
   This keeps a client (or a prompt-injected model) from making the server scan
   arbitrary directories.
+- `export_xref` and `import_xref` only accept `.json` and `.json.gz` files in the project
+  directory, `--root` or an `--allow-root` directory (and below). An export only
+  overwrites an earlier export, never another file.
 - `.xref` files larger than `--max-file-size` are skipped instead of read into memory.
 - Results report `xref_file` relative to the indexed root, not as an absolute path.
 - The cache is JSON, so a damaged or tampered cache file cannot execute code.
@@ -86,6 +117,8 @@ Boolean environment variables accept `false`, `0`, `no` or `off` to disable.
 | `set_xref_root` | Switch to another (allowed) root directory and rebuild the index |
 | `refresh_index` | Incrementally re-scan the current root directory |
 | `get_index_status` | Report root directory, index size and whether indexing is done |
+| `export_xref` | Write the whole index to one file, for a machine without OpenEdge |
+| `import_xref` | Load the index from such a file |
 | `list_programs` | List all indexed source programs/classes |
 | `get_program_xref` | Return XREF entries for a program, optionally filtered by type (paged by `limit`) |
 | `find_table_usage` | Find references to a database table, optionally a field (paged by `limit`) |
