@@ -89,7 +89,7 @@ Boolean environment variables accept `false`, `0`, `no` or `off` to disable.
 | `list_programs` | List all indexed source programs/classes |
 | `get_program_xref` | Return XREF entries for a program, optionally filtered by type (paged by `limit`) |
 | `find_table_usage` | Find references to a database table, optionally a field (paged by `limit`) |
-| `find_callers` | List callers of a procedure/class/method |
+| `find_callers` | Find where a procedure/class/method is called and which programs that affects (paged by `limit`) |
 | `find_callees` | List what a program calls |
 | `list_includes` | List include files used by a program |
 | `search_xref` | Free-text search across all entries (paged by `limit`) |
@@ -98,6 +98,12 @@ Boolean environment variables accept `false`, `0`, `no` or `off` to disable.
 and `search_xref` returns `{"truncated", "results"}`. `limit` defaults to 500
 (100 for `search_xref`) and is capped at 5000. Every tool publishes an output
 schema. `xref_file` is relative to the indexed root.
+
+`find_callers` returns `{"total_locations", "total_programs", "truncated", "results"}`.
+Each result is a place in the source code (`file_name`, `line_number`, `xref_type`)
+with `program_count`, the number of programs compiled with that call, and `programs`,
+the first `programs_per_location` (default 20) of them. `limit` defaults to 100
+locations. Locations that affect the most programs come first.
 
 ### How references are attributed
 

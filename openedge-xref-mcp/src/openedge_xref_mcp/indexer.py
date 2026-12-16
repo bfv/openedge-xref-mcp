@@ -94,6 +94,17 @@ def _scan_xref_files(root: str) -> dict[str, Signature]:
     return found
 
 
+@dataclass(frozen=True, slots=True)
+class CallSite:
+    """A place in the source code with a call, and the programs compiled with it."""
+
+    file_name: str
+    line_number: int
+    xref_type: str
+    programs: list[str]
+    """Sorted. More than one when the call is located in an include file."""
+
+
 @dataclass(slots=True)
 class _FileData:
     """Everything one .xref file contributes to the index."""
@@ -104,6 +115,7 @@ class _FileData:
     by_program: PerFile
     by_table: PerFile
     by_table_field: PerFile  # _table_field_key(table, field) -> entries
+    by_target: PerFile  # lower(call target) -> entries, without dynamic targets
     calls: dict[str, dict[str, None]]  # program -> ordered set of call targets
     includes: dict[str, dict[str, None]]  # program -> ordered set of include names
     lower_names: dict[str, str]  # program and source names -> lowercased
@@ -119,6 +131,7 @@ class _FileData:
         by_program: PerFile = {}
         by_table: PerFile = {}
         by_table_field: PerFile = {}
+        by_target: PerFile = {}
         calls: dict[str, dict[str, None]] = {}
         includes: dict[str, dict[str, None]] = {}
         table_types, call_types = TABLE_REFERENCE_TYPES, CALL_TYPES
@@ -152,6 +165,9 @@ class _FileData:
                 target = extract_call_target(entry)
                 if target:
                     calls.setdefault(program, {})[target] = None
+                    # the expression of a dynamic call does not tell what is called
+                    if not is_dynamic_target(target):
+                        by_target.setdefault(target.lower(), []).append(entry)
 
         if len(by_program) == 1:
             # the usual case: one program per file; share the list instead of copying it
@@ -163,6 +179,7 @@ class _FileData:
             by_program=by_program,
             by_table=by_table,
             by_table_field=by_table_field,
+            by_target=by_target,
             calls=calls,
             includes=includes,
             lower_names={
@@ -226,7 +243,7 @@ class XrefIndex:
         self._by_table_field: dict[str, PerFile] = {}
         self._calls: dict[str, PerFileSet] = {}
         self._includes: dict[str, PerFileSet] = {}
-        self._called_by: dict[str, dict[str, int]] = {}  # lower(target) -> caller -> refcount
+        self._by_target: dict[str, PerFile] = {}
         self._entry_count = 0
         # bumped on every change, so callers (the on-disk cache) can tell if they are behind
         self._version = 0
@@ -371,11 +388,8 @@ class XrefIndex:
             _link(self._includes, program, key, names)
         for program, targets in data.calls.items():
             _link(self._calls, program, key, targets)
-            for target in targets:
-                if is_dynamic_target(target):
-                    continue  # an expression does not tell what is called
-                callers = self._called_by.setdefault(target.lower(), {})
-                callers[program] = callers.get(program, 0) + 1
+        for target, entries in data.by_target.items():
+            _link(self._by_target, target, key, entries)
 
     def _remove_file(self, key: str) -> None:
         data = self._files.pop(key, None)
@@ -390,18 +404,10 @@ class XrefIndex:
             _unlink(self._by_table_field, table_field, key)
         for program in data.includes:
             _unlink(self._includes, program, key)
-        for program, targets in data.calls.items():
+        for program in data.calls:
             _unlink(self._calls, program, key)
-            for target in targets:
-                target_key = target.lower()
-                callers = self._called_by.get(target_key)
-                if callers is None or program not in callers:
-                    continue
-                callers[program] -= 1
-                if callers[program] <= 0:
-                    del callers[program]
-                    if not callers:
-                        del self._called_by[target_key]
+        for target in data.by_target:
+            _unlink(self._by_target, target, key)
 
     # ------------------------------------------------------------------ queries
 
@@ -441,8 +447,26 @@ class XrefIndex:
             return list(chain.from_iterable(index.get(key, {}).values()))
 
     def find_callers(self, target: str) -> list[str]:
+        """Programs that call target, directly or in one of their include files."""
+        return list(dict.fromkeys(entry.program for entry in self._calls_to(target)))
+
+    def find_call_sites(self, target: str) -> list[CallSite]:
+        """Places where target is called, those that affect the most programs first."""
+        sites: dict[tuple[str, int, str], tuple[str, set[str]]] = {}
+        for entry in self._calls_to(target):
+            # the compiler may report one file in different casings on Windows
+            key = (os.path.normcase(entry.file_name), entry.line_number, entry.xref_type)
+            sites.setdefault(key, (entry.file_name, set()))[1].add(entry.program)
+        result = [
+            CallSite(file_name, line_number, xref_type, sorted(programs))
+            for (_, line_number, xref_type), (file_name, programs) in sites.items()
+        ]
+        result.sort(key=lambda s: (-len(s.programs), s.file_name, s.line_number, s.xref_type))
+        return result
+
+    def _calls_to(self, target: str) -> list[XrefEntry]:
         with self._lock:
-            return list(self._called_by.get(target.lower(), {}))
+            return list(chain.from_iterable(self._by_target.get(target.lower(), {}).values()))
 
     def find_callees(self, program: str) -> list[str]:
         with self._lock:

@@ -2,7 +2,7 @@ import os
 from pathlib import Path
 from threading import Event
 
-from openedge_xref_mcp.indexer import XrefIndex
+from openedge_xref_mcp.indexer import CallSite, XrefIndex
 from openedge_xref_mcp.watcher import XrefWatcher
 
 FIXTURES_DIR = Path(__file__).parent / "fixtures"
@@ -302,3 +302,25 @@ def test_dynamic_run_is_a_callee_without_callers(tmp_path: Path):
     (tmp_path / "a.xref").unlink()
     index.refresh()
     assert index.programs() == []
+
+
+def test_call_sites_group_programs_by_location(tmp_path: Path):
+    for name in ("b", "a"):
+        (tmp_path / f"{name}.xref").write_text(
+            f"./{name}.p ./{name}.p 1 COMPILE {name}.p\n"
+            f"./{name}.p ./{name}.p 2 INCLUDE mail.i\n"
+            f"./{name}.p ./mail.i 7 RUN sendMail\n"
+        )
+    with (tmp_path / "b.xref").open("a") as fh:
+        fh.write("./b.p ./b.p 9 RUN SendMail\n./b.p ./b.p 9 RUN sendMail\n")
+    index = XrefIndex.build(tmp_path)
+
+    assert index.find_call_sites("SENDMAIL") == [
+        CallSite("./mail.i", 7, "RUN", ["./a.p", "./b.p"]),
+        CallSite("./b.p", 9, "RUN", ["./b.p"]),
+    ]
+    assert index.find_call_sites("unknown") == []
+
+    (tmp_path / "b.xref").unlink()
+    index.refresh()
+    assert index.find_call_sites("sendMail") == [CallSite("./mail.i", 7, "RUN", ["./a.p"])]

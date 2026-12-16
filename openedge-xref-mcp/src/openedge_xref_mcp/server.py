@@ -14,7 +14,7 @@ from mcp.server.fastmcp import Context, FastMCP
 from typing_extensions import TypedDict  # pydantic requires it on Python < 3.12
 
 from .cache import default_cache_dir
-from .indexer import DEFAULT_MAX_FILE_SIZE
+from .indexer import DEFAULT_MAX_FILE_SIZE, CallSite
 from .models import XrefEntry
 from .service import IndexStatus, IndexSummary, RefreshResult, ServiceConfig, XrefService
 
@@ -29,6 +29,8 @@ _MAX_FILE_SIZE_ENV_VAR = "OPENEDGE_XREF_MAX_FILE_SIZE"
 
 DEFAULT_LIMIT = 500
 DEFAULT_SEARCH_LIMIT = 100
+DEFAULT_CALL_SITE_LIMIT = 100
+DEFAULT_PROGRAMS_PER_SITE = 20
 MAX_LIMIT = 5000
 
 T = TypeVar("T")
@@ -59,6 +61,24 @@ class EntryPage(TypedDict):
 class SearchPage(TypedDict):
     truncated: bool
     results: list[XrefEntryResult]
+
+
+class CallSiteResult(TypedDict):
+    file_name: str
+    """The file that holds the call; an include file when it affects several programs."""
+    line_number: int
+    xref_type: str
+    program_count: int
+    """Number of programs compiled with this call; `programs` may list fewer."""
+    programs: list[str]
+
+
+class CallSitePage(TypedDict):
+    total_locations: int
+    total_programs: int
+    truncated: bool
+    """Whether locations were left out because of `limit`."""
+    results: list[CallSiteResult]
 
 
 # ---------------------------------------------------------------------- helpers
@@ -96,6 +116,25 @@ def _page(entries: list[XrefEntry], limit: int, root: str) -> EntryPage:
         "total": len(entries),
         "truncated": len(entries) > limit,
         "results": [_entry_result(e, root) for e in entries[:limit]],
+    }
+
+
+def _call_site_page(sites: list[CallSite], limit: int, programs_per_site: int) -> CallSitePage:
+    limit, programs_per_site = _clamp_limit(limit), _clamp_limit(programs_per_site)
+    return {
+        "total_locations": len(sites),
+        "total_programs": len({program for site in sites for program in site.programs}),
+        "truncated": len(sites) > limit,
+        "results": [
+            CallSiteResult(
+                file_name=site.file_name,
+                line_number=site.line_number,
+                xref_type=site.xref_type,
+                program_count=len(site.programs),
+                programs=site.programs[:programs_per_site],
+            )
+            for site in sites[:limit]
+        ],
     }
 
 
@@ -155,14 +194,25 @@ async def find_table_usage(
     return _page(entries, limit, str(index.root))
 
 
-async def find_callers(target: str, ctx: Context) -> list[str]:
-    """List programs/classes that RUN, NEW, or INVOKE the given procedure, class, or method.
+async def find_callers(
+    target: str,
+    ctx: Context,
+    limit: int = DEFAULT_CALL_SITE_LIMIT,
+    programs_per_location: int = DEFAULT_PROGRAMS_PER_SITE,
+) -> CallSitePage:
+    """Find where the given procedure, class, or method is called (RUN, NEW, or INVOKE).
 
-    A call in an include file counts for every program that uses it. RUN VALUE(...)
-    is dynamic, so such calls are not found: an empty result is no proof of disuse.
+    Returns the locations in the source code, those affecting the most programs first.
+    A call in an include file counts for every program that uses it: `program_count`
+    is their number, `programs` the first `programs_per_location` of them. At most
+    `limit` locations are returned; the totals always cover everything.
+
+    RUN VALUE(...) is dynamic, so such calls are not found: an empty result is no
+    proof of disuse.
     """
     index = await _in_thread(_service(ctx).wait_ready)
-    return await _in_thread(index.find_callers, target)
+    sites = await _in_thread(index.find_call_sites, target)
+    return _call_site_page(sites, limit, programs_per_location)
 
 
 async def find_callees(program: str, ctx: Context) -> list[str]:
