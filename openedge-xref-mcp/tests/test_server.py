@@ -70,6 +70,36 @@ def test_queries_limits_and_relative_paths():
     anyio.run(run)
 
 
+def test_find_callers_limits_and_totals(tmp_path: Path):
+    for name in ("a", "b", "c"):
+        (tmp_path / f"{name}.xref").write_text(
+            f"./{name}.p ./{name}.p 1 COMPILE {name}.p\n"
+            f"./{name}.p ./mail.i 7 RUN sendMail\n"
+            f"./{name}.p ./{name}.p 9 RUN sendMail\n"
+        )
+
+    async def run():
+        async with _client(_config(tmp_path)) as client:
+            return await _call(
+                client, "find_callers", target="sendMail", limit=1, programs_per_location=2
+            )
+
+    assert anyio.run(run) == {
+        "total_locations": 4,
+        "total_programs": 3,
+        "truncated": True,
+        "results": [
+            {
+                "file_name": "./mail.i",
+                "line_number": 7,
+                "xref_type": "RUN",
+                "program_count": 3,
+                "programs": ["./a.p", "./b.p"],
+            }
+        ],
+    }
+
+
 def test_set_xref_root_is_limited_to_allowed_roots(tmp_path: Path):
     root = tmp_path / "root"
     (root / "sub").mkdir(parents=True)
