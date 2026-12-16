@@ -40,13 +40,21 @@ renamed or deleted.
 Use `--no-watch` (or `OPENEDGE_XREF_WATCH=false`) to disable the watcher.
 
 Parsed `.xref` files are kept in an on-disk cache, so a restart only reparses
-files that changed (detected by modification time and size) instead of the whole
+files that changed (detected by modification time, size and character set) instead of the whole
 tree. The cache is a JSON file per root directory in the user's cache directory
 (`%LOCALAPPDATA%\openedge-xref-mcp\cache` on Windows, `~/.cache/openedge-xref-mcp`
 on Linux). Use `--cache-dir` (or `OPENEDGE_XREF_CACHE_DIR`) to choose another
 location and `--no-cache` (or `OPENEDGE_XREF_CACHE=false`) to disable it. A
 missing, outdated or damaged cache is ignored and rebuilt. `get_index_status`
 shows which cache file is used.
+
+### Character set
+
+`.xref` files are read in the character set of their OpenEdge project: the `charset`
+value in the nearest `openedge-project.json` in or above the directory of the file
+(also when that is above `--root`). Without a project file or a usable `charset`,
+UTF-8 is assumed. After changing `charset`, call `refresh_index` or restart the
+server; the files involved are then reparsed.
 
 ### Options
 
@@ -90,6 +98,18 @@ Boolean environment variables accept `false`, `0`, `no` or `off` to disable.
 and `search_xref` returns `{"truncated", "results"}`. `limit` defaults to 500
 (100 for `search_xref`) and is capped at 5000. Every tool publishes an output
 schema. `xref_file` is relative to the indexed root.
+
+### How references are attributed
+
+- `program` is the compiled program or class. References in include files, nested
+  ones too, count for every program that uses the include. `file_name` and
+  `line_number` tell where the reference is located; `source_name` is the file that
+  includes `file_name`.
+- `RUN VALUE(...)` is dynamic. `find_callees` lists the expression, but
+  `find_callers` cannot find such calls, so an empty result does not prove that a
+  procedure is unused.
+- Sequences are not tables; find them with `search_xref`.
+- An implicit invoke (a call added by the compiler) has line number 0.
 
 ## Development
 

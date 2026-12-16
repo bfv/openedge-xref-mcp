@@ -11,6 +11,10 @@ are enclosed in double quotes.
 One layout has no line number: "source-name file-name IMPLICIT INVOKE target",
 for a call the compiler adds itself (such as to a super constructor). It becomes
 an INVOKE entry with line number 0.
+
+Files start with a COMPILE entry that names the compiled program. All entries up
+to the next one belong to that program, also when their source-name is an include
+file.
 """
 
 from __future__ import annotations
@@ -51,7 +55,11 @@ def _is_xref_type(token: str) -> bool:
 
 
 def parse_line(line: str, xref_file: str) -> XrefEntry | None:
-    """Parse a single XREF line, returning None for blank/unrecognized lines."""
+    """Parse a single XREF line, returning None for blank/unrecognized lines.
+
+    A single line does not tell which program was compiled, so `program` is the
+    source name; parse_text() does know.
+    """
     parts = line.split(None, 4)
     if len(parts) >= 4:
         source_name, file_name, line_number, xref_type = parts[:4]
@@ -69,6 +77,7 @@ def parse_line(line: str, xref_file: str) -> XrefEntry | None:
                 xref_type=sys.intern(xref_type),
                 detail=parts[4].strip() if len(parts) == 5 else "",
                 xref_file=xref_file,
+                program=sys.intern(source_name),
             )
     # Rare layouts the fast path does not cover: quoted names, implicit invokes,
     # a type glued to its detail.
@@ -79,13 +88,15 @@ def _parse_line_regex(line: str, xref_file: str) -> XrefEntry | None:
     match = _LINE_RE.match(line.rstrip("\n"))
     if not match:
         return None
+    source_name = sys.intern(match.group("source_name").strip('"'))
     return XrefEntry(
-        source_name=sys.intern(match.group("source_name").strip('"')),
+        source_name=source_name,
         file_name=sys.intern(match.group("file_name").strip('"')),
         line_number=int(match.group("line_number") or 0),
         xref_type=sys.intern(match.group("xref_type") or "INVOKE"),
         detail=match.group("detail").strip(),
         xref_file=xref_file,
+        program=source_name,
     )
 
 
@@ -93,7 +104,9 @@ def parse_text(text: str, xref_file: str) -> Iterator[XrefEntry]:
     # Hot loop: the fast path of parse_line is inlined to avoid a call per line.
     intern = sys.intern
     valid_types = _valid_types
-    for line in text.splitlines():
+    program = ""  # source of the last COMPILE entry, or else of the first entry
+    # not splitlines(): that also splits on characters such as form feed and U+0085
+    for line in text.split("\n"):
         parts = line.split(None, 4)
         if len(parts) >= 4:
             line_number, xref_type = parts[2], parts[3]
@@ -104,22 +117,30 @@ def parse_text(text: str, xref_file: str) -> Iterator[XrefEntry]:
                 and parts[1][0] != '"'
                 and (xref_type in valid_types or _is_xref_type(xref_type))
             ):
+                source_name = intern(parts[0])
+                if xref_type == "COMPILE" or not program:
+                    program = source_name
                 yield XrefEntry(  # positional: noticeably faster than keywords here
-                    intern(parts[0]),  # source_name
+                    source_name,
                     intern(parts[1]),  # file_name
                     int(line_number),
                     intern(xref_type),
                     parts[4].strip() if len(parts) == 5 else "",  # detail
                     xref_file,
+                    program,
                 )
                 continue
         entry = _parse_line_regex(line, xref_file)
         if entry is not None:
-            yield entry
+            if entry.xref_type == "COMPILE" or not program:
+                program = entry.source_name
+            yield entry._replace(program=program)
 
 
-def parse_file(path: Path, xref_file: str | None = None) -> list[XrefEntry]:
-    text = path.read_text(encoding="utf-8", errors="replace")
+def parse_file(
+    path: Path, xref_file: str | None = None, encoding: str = "utf-8"
+) -> list[XrefEntry]:
+    text = path.read_text(encoding=encoding, errors="replace")
     return list(parse_text(text, xref_file if xref_file is not None else str(path)))
 
 
@@ -161,7 +182,8 @@ def extract_table_field(entry: XrefEntry) -> tuple[str | None, str | None]:
     A temp-table that is a class member is returned as "package.Class:table".
     SEARCH entries name an index, not a field, so their field is always None.
     Returns (None, None) when the detail does not look like a table reference
-    (for example class property access such as "PUBLIC-PROPERTY foo:Bar").
+    (for example class property access such as "PUBLIC-PROPERTY foo:Bar", or a
+    sequence such as "sports2020.NextOrdNum SEQUENCE").
     """
     table, name = _table_and_name_from_detail(entry.detail)
     return table, None if entry.xref_type == "SEARCH" else name
@@ -172,7 +194,7 @@ def extract_table_field(entry: XrefEntry) -> tuple[str | None, str | None]:
 def _table_and_name_from_detail(detail: str) -> tuple[str | None, str | None]:
     """Split a detail in its table and the field (or, for SEARCH, index) after it."""
     tokens = detail.split()
-    if not tokens or tokens[0] in _NON_TABLE_QUALIFIERS:
+    if not tokens or tokens[0] in _NON_TABLE_QUALIFIERS or tokens[1:] == ["SEQUENCE"]:
         return None, None
     if tokens[0] in _DATA_MEMBER_QUALIFIERS:
         tokens = tokens[1:]
@@ -187,8 +209,31 @@ def _table_and_name_from_detail(detail: str) -> tuple[str | None, str | None]:
     return tokens[0], name
 
 
+_DYNAMIC_RUN_RE = re.compile(r"VALUE\s*\(", re.IGNORECASE)
+
+
 def extract_call_target(entry: XrefEntry) -> str | None:
-    """Best-effort extraction of the called program/method for RUN/INVOKE/NEW."""
+    """Best-effort extraction of the called program/method for RUN/INVOKE/NEW.
+
+    For RUN this leaves out quotes and options such as PERSISTENT. The target of
+    RUN VALUE(...) is only known at runtime; it is returned as the expression,
+    e.g. "VALUE(lcProgram)" (see is_dynamic_target).
+    """
     if entry.xref_type not in CALL_TYPES:
         return None
-    return entry.detail.split(",", 1)[0].strip()
+    detail = entry.detail
+    if entry.xref_type == "RUN":
+        quoted = detail.startswith('"')
+        if quoted:
+            detail = detail[1:].partition('"')[0].strip()
+        if is_dynamic_target(detail):
+            # an argument list leaves its opening parenthesis: "VALUE(x) ("
+            return detail.removesuffix("(").rstrip()
+        if not quoted:
+            detail = detail.partition(" ")[0]
+    return detail.split(",", 1)[0].strip()
+
+
+def is_dynamic_target(target: str) -> bool:
+    """Whether a call target is a RUN VALUE(...) expression instead of a name."""
+    return _DYNAMIC_RUN_RE.match(target) is not None

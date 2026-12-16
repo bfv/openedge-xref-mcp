@@ -24,15 +24,19 @@ from itertools import chain, islice
 from pathlib import Path
 
 from .models import CALL_TYPES, TABLE_REFERENCE_TYPES, XrefEntry
-from .parser import extract_call_target, extract_table_field, parse_text
+from .parser import extract_call_target, extract_table_field, is_dynamic_target, parse_text
+from .project import EncodingResolver
 
 logger = logging.getLogger(__name__)
 
 DEFAULT_MAX_FILE_SIZE = 64 * 1024 * 1024
 """.xref files above this size are skipped rather than read into memory."""
 
-Signature = tuple[int, int]
-"""(st_mtime_ns, st_size) of an .xref file, used to detect changes."""
+Signature = tuple[int, int, str]
+"""(st_mtime_ns, st_size, encoding) of an .xref file, used to detect changes.
+
+The encoding is part of it so that changing the project's charset reparses files.
+"""
 
 # file key -> value contributed by that file
 PerFile = dict[str, list[XrefEntry]]
@@ -59,8 +63,8 @@ def is_xref_path(path: str) -> bool:
     return os.path.normcase(path).endswith(".xref")
 
 
-def _signature(st: os.stat_result) -> Signature:
-    return st.st_mtime_ns, st.st_size
+def _signature(st: os.stat_result, encoding: str) -> Signature:
+    return st.st_mtime_ns, st.st_size, encoding
 
 
 def _scan_xref_files(root: str) -> dict[str, Signature]:
@@ -70,6 +74,7 @@ def _scan_xref_files(root: str) -> dict[str, Signature]:
     served from the directory listing, so no extra system call per file.
     """
     found: dict[str, Signature] = {}
+    encodings = EncodingResolver()
     stack = [root]
     while stack:
         directory = stack.pop()
@@ -80,7 +85,8 @@ def _scan_xref_files(root: str) -> dict[str, Signature]:
                         if entry.is_dir(follow_symlinks=False):
                             stack.append(entry.path)
                         elif is_xref_path(entry.name) and entry.is_file():
-                            found[entry.path] = _signature(entry.stat())
+                            encoding = encodings.encoding_for(entry.path)
+                            found[entry.path] = _signature(entry.stat(), encoding)
                     except OSError:
                         continue  # vanished or unreadable while scanning
         except OSError:
@@ -95,12 +101,12 @@ class _FileData:
     path: Path
     signature: Signature
     entries: list[XrefEntry]
-    by_source: PerFile
+    by_program: PerFile
     by_table: PerFile
     by_table_field: PerFile  # _table_field_key(table, field) -> entries
-    calls: dict[str, dict[str, None]]  # source -> ordered set of call targets
-    includes: dict[str, dict[str, None]]  # source -> ordered set of include names
-    lower_sources: dict[str, str]
+    calls: dict[str, dict[str, None]]  # program -> ordered set of call targets
+    includes: dict[str, dict[str, None]]  # program -> ordered set of include names
+    lower_names: dict[str, str]  # program and source names -> lowercased
     # Search support, built on first search (not at load time): the lowercased
     # details joined by "\n", plus the start offset of each entry in that blob.
     search_blob: str | None = None
@@ -110,20 +116,20 @@ class _FileData:
     def from_entries(cls, path: Path, signature: Signature, entries: list[XrefEntry]) -> _FileData:
         # Hot path (runs for every entry on build and on cache load): look up the
         # type once and test it against the sets instead of via the properties.
-        by_source: PerFile = {}
+        by_program: PerFile = {}
         by_table: PerFile = {}
         by_table_field: PerFile = {}
         calls: dict[str, dict[str, None]] = {}
         includes: dict[str, dict[str, None]] = {}
         table_types, call_types = TABLE_REFERENCE_TYPES, CALL_TYPES
-        last_source: str | None = None
-        source_entries: list[XrefEntry] = []
+        last_program: str | None = None
+        program_entries: list[XrefEntry] = []
         for entry in entries:
-            source = entry.source_name
-            if source is not last_source:
-                source_entries = by_source.setdefault(source, [])
-                last_source = source
-            source_entries.append(entry)
+            program = entry.program
+            if program is not last_program:
+                program_entries = by_program.setdefault(program, [])
+                last_program = program
+            program_entries.append(entry)
 
             xref_type = entry.xref_type
             if xref_type in table_types:
@@ -141,25 +147,28 @@ class _FileData:
             elif xref_type == "INCLUDE":
                 include_name = entry.detail.strip()
                 if include_name:
-                    includes.setdefault(source, {})[include_name] = None
+                    includes.setdefault(program, {})[include_name] = None
             elif xref_type in call_types:
                 target = extract_call_target(entry)
                 if target:
-                    calls.setdefault(source, {})[target] = None
+                    calls.setdefault(program, {})[target] = None
 
-        if len(by_source) == 1:
-            # the usual case: one source per file; share the list instead of copying it
-            by_source[next(iter(by_source))] = entries
+        if len(by_program) == 1:
+            # the usual case: one program per file; share the list instead of copying it
+            by_program[next(iter(by_program))] = entries
         return cls(
             path=path,
             signature=signature,
             entries=entries,
-            by_source=by_source,
+            by_program=by_program,
             by_table=by_table,
             by_table_field=by_table_field,
             calls=calls,
             includes=includes,
-            lower_sources={source: source.lower() for source in by_source},
+            lower_names={
+                name: name.lower()
+                for name in {entry.source_name for entry in entries} | by_program.keys()
+            },
         )
 
     def detail_matches(self, needle: str) -> Iterator[int]:
@@ -212,7 +221,7 @@ class XrefIndex:
         self._lock = threading.RLock()  # guards all index state below
         self._refresh_lock = threading.Lock()  # serializes refreshes
         self._files: dict[str, _FileData] = {}
-        self._by_source: dict[str, PerFile] = {}
+        self._by_program: dict[str, PerFile] = {}
         self._by_table: dict[str, PerFile] = {}
         self._by_table_field: dict[str, PerFile] = {}
         self._calls: dict[str, PerFileSet] = {}
@@ -280,6 +289,7 @@ class XrefIndex:
                 known = {key: data.signature for key, data in self._files.items()}
             stale: dict[str, Signature] = {}
             removed: set[str] = set()
+            encodings = EncodingResolver()
             for raw in paths:
                 key = os.path.normpath(os.fspath(raw))
                 if not is_xref_path(key) or not _is_below(key, root):
@@ -292,8 +302,9 @@ class XrefIndex:
                     if key in known:
                         removed.add(key)
                     continue
-                if known.get(key) != _signature(st):
-                    stale[key] = _signature(st)
+                signature = _signature(st, encodings.encoding_for(key))
+                if known.get(key) != signature:
+                    stale[key] = signature
             total = len(known) - len(removed) + sum(1 for key in stale if key not in known)
             return self._update(known, stale, removed, total=total)
 
@@ -322,7 +333,7 @@ class XrefIndex:
                     )
                     parsed[key] = _FileData.from_entries(Path(key), signature, [])
                     continue
-                text = _read_text(key)
+                text = _read_text(key, signature[2])
                 if text is None:
                     vanished.add(key)
                     continue
@@ -350,43 +361,45 @@ class XrefIndex:
     def _add_file(self, key: str, data: _FileData) -> None:
         self._files[key] = data
         self._entry_count += len(data.entries)
-        for source, entries in data.by_source.items():
-            _link(self._by_source, source, key, entries)
+        for program, entries in data.by_program.items():
+            _link(self._by_program, program, key, entries)
         for table, entries in data.by_table.items():
             _link(self._by_table, table, key, entries)
         for table_field, entries in data.by_table_field.items():
             _link(self._by_table_field, table_field, key, entries)
-        for source, names in data.includes.items():
-            _link(self._includes, source, key, names)
-        for source, targets in data.calls.items():
-            _link(self._calls, source, key, targets)
+        for program, names in data.includes.items():
+            _link(self._includes, program, key, names)
+        for program, targets in data.calls.items():
+            _link(self._calls, program, key, targets)
             for target in targets:
+                if is_dynamic_target(target):
+                    continue  # an expression does not tell what is called
                 callers = self._called_by.setdefault(target.lower(), {})
-                callers[source] = callers.get(source, 0) + 1
+                callers[program] = callers.get(program, 0) + 1
 
     def _remove_file(self, key: str) -> None:
         data = self._files.pop(key, None)
         if data is None:
             return
         self._entry_count -= len(data.entries)
-        for source in data.by_source:
-            _unlink(self._by_source, source, key)
+        for program in data.by_program:
+            _unlink(self._by_program, program, key)
         for table in data.by_table:
             _unlink(self._by_table, table, key)
         for table_field in data.by_table_field:
             _unlink(self._by_table_field, table_field, key)
-        for source in data.includes:
-            _unlink(self._includes, source, key)
-        for source, targets in data.calls.items():
-            _unlink(self._calls, source, key)
+        for program in data.includes:
+            _unlink(self._includes, program, key)
+        for program, targets in data.calls.items():
+            _unlink(self._calls, program, key)
             for target in targets:
                 target_key = target.lower()
                 callers = self._called_by.get(target_key)
-                if callers is None or source not in callers:
+                if callers is None or program not in callers:
                     continue
-                callers[source] -= 1
-                if callers[source] <= 0:
-                    del callers[source]
+                callers[program] -= 1
+                if callers[program] <= 0:
+                    del callers[program]
                     if not callers:
                         del self._called_by[target_key]
 
@@ -403,7 +416,7 @@ class XrefIndex:
 
     @property
     def program_count(self) -> int:
-        return len(self._by_source)
+        return len(self._by_program)
 
     @property
     def entry_count(self) -> int:
@@ -411,13 +424,11 @@ class XrefIndex:
 
     def programs(self) -> list[str]:
         with self._lock:
-            return sorted(self._by_source)
+            return sorted(self._by_program)
 
-    def get_program_entries(
-        self, source_name: str, xref_type: str | None = None
-    ) -> list[XrefEntry]:
+    def get_program_entries(self, program: str, xref_type: str | None = None) -> list[XrefEntry]:
         with self._lock:
-            entries = chain.from_iterable(self._by_source.get(source_name, {}).values())
+            entries = chain.from_iterable(self._by_program.get(program, {}).values())
             if xref_type:
                 wanted = xref_type.upper()
                 return [e for e in entries if e.xref_type == wanted]
@@ -433,22 +444,20 @@ class XrefIndex:
         with self._lock:
             return list(self._called_by.get(target.lower(), {}))
 
-    def find_callees(self, source_name: str) -> list[str]:
+    def find_callees(self, program: str) -> list[str]:
         with self._lock:
-            return list(
-                dict.fromkeys(chain.from_iterable(self._calls.get(source_name, {}).values()))
-            )
+            return list(dict.fromkeys(chain.from_iterable(self._calls.get(program, {}).values())))
 
-    def get_includes(self, source_name: str) -> list[str]:
+    def get_includes(self, program: str) -> list[str]:
         with self._lock:
             return list(
-                dict.fromkeys(chain.from_iterable(self._includes.get(source_name, {}).values()))
+                dict.fromkeys(chain.from_iterable(self._includes.get(program, {}).values()))
             )
 
     def search(
         self, text: str, xref_type: str | None = None, limit: int | None = None
     ) -> list[XrefEntry]:
-        """Case-insensitive substring search in source name and detail.
+        """Case-insensitive substring search in program name, source name and detail.
 
         Stops as soon as `limit` matches are found.
         """
@@ -459,16 +468,16 @@ class XrefIndex:
 
     def _search(self, needle: str, wanted_type: str | None) -> Iterator[XrefEntry]:
         for data in self._files.values():
-            source_hits = {s for s, lowered in data.lower_sources.items() if needle in lowered}
-            if source_hits:
-                if len(source_hits) == len(data.lower_sources):
+            name_hits = {name for name, lowered in data.lower_names.items() if needle in lowered}
+            if name_hits:
+                if name_hits >= data.by_program.keys():
                     candidates: Iterable[XrefEntry] = data.entries
                 else:
                     detail_hits = set(data.detail_matches(needle))
                     candidates = (
                         e
                         for i, e in enumerate(data.entries)
-                        if e.source_name in source_hits or i in detail_hits
+                        if e.program in name_hits or e.source_name in name_hits or i in detail_hits
                     )
             else:
                 candidates = (data.entries[i] for i in data.detail_matches(needle))
@@ -477,9 +486,9 @@ class XrefIndex:
                     yield entry
 
 
-def _read_text(key: str) -> str | None:
+def _read_text(key: str, encoding: str) -> str | None:
     try:
-        with open(key, encoding="utf-8", errors="replace") as fh:
+        with open(key, encoding=encoding, errors="replace") as fh:
             return fh.read()
     except OSError:
         return None
