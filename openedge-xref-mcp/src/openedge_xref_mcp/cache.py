@@ -1,7 +1,7 @@
 """On-disk cache of parsed .xref files, so a restart does not reparse everything.
 
 One JSON file per indexed root. For every .xref file it stores the signature
-(mtime_ns, size) and the parsed rows. On startup the index is seeded from the
+(mtime_ns, size, encoding) and the parsed rows. On startup the index is seeded from the
 cache and then refreshed as usual: files whose signature changed are reparsed
 and files that disappeared are dropped. A missing, outdated or unreadable cache
 is simply ignored.
@@ -29,7 +29,7 @@ from .models import XrefEntry
 
 logger = logging.getLogger(__name__)
 
-CACHE_FORMAT = 2
+CACHE_FORMAT = 3
 """Bump when the cache layout or the parsing result changes."""
 
 CachedFiles = dict[str, tuple[Signature, list[XrefEntry]]]
@@ -87,13 +87,21 @@ def _decode_files(files: dict[str, Any], root: str) -> CachedFiles:
     for key, item in files.items():
         if not is_xref_path(key) or os.path.commonpath([key, root]) != root:
             raise ValueError(f"entry outside root: {key!r}")
-        mtime_ns, size = item["sig"]
+        mtime_ns, size, encoding = item["sig"]
         names = [intern(str(name)) for name in item["names"]]
         entries = [
-            XrefEntry(names[src], names[fname], int(line), intern(str(xtype)), str(detail), key)
-            for src, fname, line, xtype, detail in item["rows"]
+            XrefEntry(
+                names[src],
+                names[fname],
+                int(line),
+                intern(str(xtype)),
+                str(detail),
+                key,
+                names[program],
+            )
+            for src, fname, line, xtype, detail, program in item["rows"]
         ]
-        result[key] = ((int(mtime_ns), int(size)), entries)
+        result[key] = ((int(mtime_ns), int(size), str(encoding)), entries)
     return result
 
 
@@ -123,6 +131,7 @@ def _encode_file(signature: Signature, entries: list[XrefEntry]) -> dict[str, An
             e.line_number,
             e.xref_type,
             e.detail,
+            names.setdefault(e.program, len(names)),
         ]
         for e in entries
     ]

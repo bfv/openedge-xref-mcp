@@ -28,6 +28,12 @@ class XrefEntry(NamedTuple):
     detail: str
     xref_file: str
     """Path of the .xref file this entry was parsed from."""
+    program: str
+    """The compiled program or class (the source of the COMPILE entry).
+
+    Differs from source_name for references in nested include files: there
+    source_name is the including file, which may be an include file itself.
+    """
 
     @property
     def is_include(self) -> bool:

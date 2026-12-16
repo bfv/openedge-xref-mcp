@@ -39,6 +39,8 @@ T = TypeVar("T")
 
 
 class XrefEntryResult(TypedDict):
+    program: str
+    """The compiled program or class this entry belongs to."""
     source_name: str
     file_name: str
     line_number: int
@@ -77,6 +79,7 @@ def _clamp_limit(limit: int) -> int:
 
 def _entry_result(entry: XrefEntry, root: str) -> XrefEntryResult:
     return XrefEntryResult(
+        program=entry.program,
         source_name=entry.source_name,
         file_name=entry.file_name,
         line_number=entry.line_number,
@@ -117,7 +120,7 @@ async def get_index_status(ctx: Context) -> IndexStatus:
 
 
 async def list_programs(ctx: Context) -> list[str]:
-    """List all source programs/classes found in the indexed .xref files."""
+    """List all compiled programs/classes found in the indexed .xref files."""
     index = await _in_thread(_service(ctx).wait_ready)
     return await _in_thread(index.programs)
 
@@ -125,8 +128,10 @@ async def list_programs(ctx: Context) -> list[str]:
 async def get_program_xref(
     program: str, ctx: Context, xref_type: str | None = None, limit: int = DEFAULT_LIMIT
 ) -> EntryPage:
-    """Return the XREF entries recorded for a given source program or class.
+    """Return the XREF entries recorded for a given program or class.
 
+    This includes the references in its include files: `file_name` and `line_number`
+    tell where a reference is located.
     Optionally filter by xref-type (e.g. ACCESS, INVOKE, METHOD, INCLUDE).
     Returns at most `limit` results; `total` and `truncated` tell whether there are more.
     """
@@ -151,19 +156,26 @@ async def find_table_usage(
 
 
 async def find_callers(target: str, ctx: Context) -> list[str]:
-    """List programs/classes that RUN, NEW, or INVOKE the given procedure, class, or method."""
+    """List programs/classes that RUN, NEW, or INVOKE the given procedure, class, or method.
+
+    A call in an include file counts for every program that uses it. RUN VALUE(...)
+    is dynamic, so such calls are not found: an empty result is no proof of disuse.
+    """
     index = await _in_thread(_service(ctx).wait_ready)
     return await _in_thread(index.find_callers, target)
 
 
 async def find_callees(program: str, ctx: Context) -> list[str]:
-    """List procedures, classes, or methods that the given program RUNs, NEWs, or INVOKEs."""
+    """List procedures, classes, or methods that the given program RUNs, NEWs, or INVOKEs.
+
+    Dynamic calls are listed as their expression, e.g. "VALUE(lcProgram)".
+    """
     index = await _in_thread(_service(ctx).wait_ready)
     return await _in_thread(index.find_callees, program)
 
 
 async def list_includes(program: str, ctx: Context) -> list[str]:
-    """List include files ({...}) used by the given program or class."""
+    """List include files ({...}) used by the given program or class, also nested ones."""
     index = await _in_thread(_service(ctx).wait_ready)
     return await _in_thread(index.get_includes, program)
 
@@ -171,7 +183,9 @@ async def list_includes(program: str, ctx: Context) -> list[str]:
 async def search_xref(
     query: str, ctx: Context, xref_type: str | None = None, limit: int = DEFAULT_SEARCH_LIMIT
 ) -> SearchPage:
-    """Free-text search across all XREF entries (source name and detail), case-insensitive.
+    """Free-text search across all XREF entries (program, source name and detail).
+
+    Case-insensitive.
 
     Returns at most `limit` results; `truncated` tells whether there are more.
     """

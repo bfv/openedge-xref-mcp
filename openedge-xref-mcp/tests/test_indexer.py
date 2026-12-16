@@ -263,3 +263,42 @@ def test_implicit_invoke_counts_as_call(tmp_path: Path):
     index = XrefIndex.build(tmp_path)
 
     assert index.find_callers("pkg.Base:Base") == ["./C.cls"]
+
+
+def test_references_in_nested_includes_belong_to_the_program(tmp_path: Path):
+    for name in ("a", "b"):
+        (tmp_path / f"{name}.xref").write_text(
+            f"./{name}.p ./{name}.p 1 COMPILE {name}.p\n"
+            f"./{name}.p ./{name}.p 2 INCLUDE one.i\n"
+            f"./{name}.p ./one.i 3 INCLUDE two.i\n"
+            "./one.i ./two.i 4 RUN x.p PERSISTENT\n"
+            "./one.i ./two.i 5 ACCESS sports2000.Order OrderNum\n"
+        )
+    index = XrefIndex.build(tmp_path)
+
+    assert index.programs() == ["./a.p", "./b.p"]
+    assert len(index.get_program_entries("./a.p")) == 5
+    assert index.find_callers("x.p") == ["./a.p", "./b.p"]
+    assert index.find_callees("./b.p") == ["x.p"]
+    assert index.get_includes("./a.p") == ["one.i", "two.i"]
+    assert [e.program for e in index.find_table_usage("Order")] == ["./a.p", "./b.p"]
+    # searching finds entries by program as well as by including file
+    assert len(index.search("./a.p")) == 5
+    assert len(index.search("one.i")) == 6
+
+    (tmp_path / "a.xref").unlink()
+    index.refresh()
+    assert index.programs() == ["./b.p"]
+    assert index.find_callers("x.p") == ["./b.p"]
+
+
+def test_dynamic_run_is_a_callee_without_callers(tmp_path: Path):
+    _write(tmp_path / "a.xref", "./a.p", '10 RUN "VALUE(lcProgram) ("')
+    index = XrefIndex.build(tmp_path)
+
+    assert index.find_callees("./a.p") == ["VALUE(lcProgram)"]
+    assert index.find_callers("VALUE(lcProgram)") == []
+
+    (tmp_path / "a.xref").unlink()
+    index.refresh()
+    assert index.programs() == []
