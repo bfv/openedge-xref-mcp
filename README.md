@@ -23,7 +23,7 @@ and builds the package straight from the git repo):
       "command": "uvx",
       "args": [
         "--from",
-        "git+https://github.com/bfv/openedge-xref-mcp.git@v0.1.0#subdirectory=openedge-xref-mcp",
+        "git+https://github.com/bfv/openedge-xref-mcp.git@v0.5.0#subdirectory=openedge-xref-mcp",
         "openedge-xref-mcp",
         "--root",
         "${workspaceFolder}"
@@ -36,7 +36,7 @@ and builds the package straight from the git repo):
 Notes:
 
 - Pin a specific release instead of `main` by appending `@<tag>` to the repo
-  URL, e.g. `git+https://github.com/bfv/openedge-xref-mcp.git@v0.1.0#subdirectory=openedge-xref-mcp`.
+  URL, e.g. `git+https://github.com/bfv/openedge-xref-mcp.git@v0.5.0#subdirectory=openedge-xref-mcp`.
 - `#subdirectory=openedge-xref-mcp` is required because the Python project
   lives in the nested [openedge-xref-mcp/](openedge-xref-mcp) folder, not the
   repo root.
@@ -64,7 +64,7 @@ Notes:
 `uvx` caches downloaded packages and git checkouts locally (by default under
 `~/.cache/uv`), but that alone doesn't guarantee fully offline runs:
 
-- A tag or branch ref (like `@v0.1.0`, or no ref at all) is *not* immutable, so
+- A tag or branch ref (like `@v0.5.0`, or no ref at all) is *not* immutable, so
   `uvx` still checks the network on every start to see whether it moved. It
   falls back to the cache, but only once the network check has actually
   succeeded at least once.
@@ -88,7 +88,7 @@ of silently trying to reach the network):
       "args": [
         "--offline",
         "--from",
-        "git+https://github.com/bfv/openedge-xref-mcp.git@v0.1.0#subdirectory=openedge-xref-mcp",
+        "git+https://github.com/bfv/openedge-xref-mcp.git@v0.5.0#subdirectory=openedge-xref-mcp",
         "openedge-xref-mcp",
         "--root",
         "${workspaceFolder}"
