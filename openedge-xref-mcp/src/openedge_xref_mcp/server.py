@@ -7,11 +7,10 @@ import os
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from pathlib import Path, PurePath
-from typing import Any, TypeVar
+from typing import Any, TypedDict
 
 import anyio.to_thread
 from mcp.server.fastmcp import Context, FastMCP
-from typing_extensions import TypedDict  # pydantic requires it on Python < 3.12
 
 from .cache import default_cache_dir
 from .exchange import DEFAULT_EXPORT_NAME
@@ -42,8 +41,6 @@ DEFAULT_CALL_SITE_LIMIT = 100
 DEFAULT_PROGRAMS_PER_SITE = 20
 MAX_MATCHED_TARGETS = 100
 MAX_LIMIT = 5000
-
-T = TypeVar("T")
 
 
 # ------------------------------------------------------------------ result types
@@ -112,7 +109,7 @@ class CallSitePage(TypedDict):
 # ---------------------------------------------------------------------- helpers
 
 
-async def _in_thread(fn: Callable[..., T], *args: Any) -> T:
+async def _in_thread[T](fn: Callable[..., T], *args: Any) -> T:
     """Run blocking work off the event loop, so the server stays responsive."""
     return await anyio.to_thread.run_sync(fn, *args)
 
@@ -147,7 +144,7 @@ def _page(entries: list[XrefEntry], limit: int, root: str) -> EntryPage:
     }
 
 
-def _query_program(index: XrefIndex, name: str, query: Callable[[str], T]) -> tuple[str, T]:
+def _query_program[T](index: XrefIndex, name: str, query: Callable[[str], T]) -> tuple[str, T]:
     """Run a query on the program that name stands for; returns its exact name as well."""
     with index.reading():
         program = index.resolve_program(name)

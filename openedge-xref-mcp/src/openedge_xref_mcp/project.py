@@ -66,7 +66,7 @@ def _read_charset(project_file: str) -> str:
     try:
         b"a".decode(charset)  # also rejects codecs that are not text encodings
         return codecs.lookup(charset).name
-    except (LookupError, TypeError, ValueError):
+    except LookupError, TypeError, ValueError:
         logger.warning(
             "Unknown charset %r in %s, assuming %s", charset, project_file, DEFAULT_ENCODING
         )

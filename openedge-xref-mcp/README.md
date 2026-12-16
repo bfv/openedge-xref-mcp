@@ -15,7 +15,7 @@ index that can answer questions such as:
 
 ## Requirements
 
-- Python >= 3.11
+- Python 3.14 (`uv` downloads it when it is missing)
 - [uv](https://docs.astral.sh/uv/)
 
 ## Setup
@@ -197,4 +197,4 @@ uv run ruff check .
 uv run ruff format .
 ```
 
-CI runs the same checks on Linux and Windows with Python 3.11 and 3.14.
+CI runs the same checks on Linux and Windows with Python 3.14.

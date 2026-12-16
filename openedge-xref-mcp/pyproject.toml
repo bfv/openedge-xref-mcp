@@ -3,12 +3,12 @@ name = "openedge-xref-mcp"
 dynamic = ["version"]
 description = "MCP server exposing OpenEdge ABL XREF cross-reference information"
 readme = "README.md"
-requires-python = ">=3.11"
+# not 3.15 yet: pydantic-core has no wheels for it
+requires-python = ">=3.14,<3.15"
 license = { text = "MIT" }
 dependencies = [
     "anyio>=4.5",
     "mcp>=1.10.0,<2",
-    "typing-extensions>=4.12",
     "watchdog>=6.0.0",
 ]
 
@@ -38,7 +38,7 @@ testpaths = ["tests"]
 
 [tool.ruff]
 line-length = 100
-target-version = "py311"
+target-version = "py314"
 
 [tool.ruff.lint]
 select = [

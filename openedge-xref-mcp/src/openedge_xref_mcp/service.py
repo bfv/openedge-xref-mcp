@@ -12,8 +12,7 @@ import threading
 from collections.abc import Collection
 from dataclasses import dataclass
 from pathlib import Path
-
-from typing_extensions import TypedDict  # pydantic requires it on Python < 3.12
+from typing import TypedDict
 
 from .cache import IndexCache
 from .exchange import (
