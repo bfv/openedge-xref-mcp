@@ -85,6 +85,9 @@ def test_find_callers_limits_and_totals(tmp_path: Path):
             )
 
     assert anyio.run(run) == {
+        "matched_targets": ["sendMail"],
+        "total_targets": 1,
+        "note": None,
         "total_locations": 4,
         "total_programs": 3,
         "truncated": True,
@@ -95,9 +98,70 @@ def test_find_callers_limits_and_totals(tmp_path: Path):
                 "xref_type": "RUN",
                 "program_count": 3,
                 "programs": ["./a.p", "./b.p"],
+                "targets": ["sendMail"],
             }
         ],
     }
+
+
+def test_program_names_are_resolved_and_reported(tmp_path: Path):
+    for directory in ("app", "web"):
+        name = f"./src/{directory}/Order.cls"
+        (tmp_path / f"{directory}.xref").write_text(
+            f"{name} {name} 1 COMPILE {directory}/Order.cls\n"
+            f"{name} {name} 2 INCLUDE common.i\n"
+            f"{name} {name} 3 RUN b.p\n"
+        )
+    program = "./src/app/Order.cls"
+
+    async def run():
+        async with _client(_config(tmp_path)) as client:
+            page = await _call(client, "get_program_xref", program="app.order", limit=1)
+            assert (page["program"], page["total"], page["truncated"]) == (program, 3, True)
+            # a known program without such entries is not an error
+            page = await _call(client, "get_program_xref", program="app.order", xref_type="NEW")
+            assert page == {"program": program, "total": 0, "truncated": False, "results": []}
+            callees = await _call(client, "find_callees", program="app\\Order.cls")
+            assert callees == {"program": program, "results": ["b.p"]}
+            includes = await _call(client, "list_includes", program="app/order.cls")
+            assert includes == {"program": program, "results": ["common.i"]}
+
+            for tool in ("get_program_xref", "find_callees", "list_includes"):
+                with pytest.raises(RuntimeError, match="Ambiguous") as ambiguous:
+                    await _call(client, tool, program="Order")
+                assert "./src/app/Order.cls" in str(ambiguous.value)
+                assert "./src/web/Order.cls" in str(ambiguous.value)
+                with pytest.raises(RuntimeError, match="Unknown program") as unknown:
+                    await _call(client, tool, program="app.Ordr")
+                assert "./src/app/Order.cls" in str(unknown.value)
+
+    anyio.run(run)
+
+
+def test_find_callers_tells_what_was_matched(tmp_path: Path):
+    (tmp_path / "a.xref").write_text(
+        "./a.p ./a.p 1 COMPILE a.p\n"
+        "./a.p ./a.p 2 INVOKE pkg.One:GetInstance,INPUT character\n"
+        "./a.p ./a.p 2 INVOKE pkg.Two:GetInstance\n"
+        "./a.p ./a.p 3 NEW pkg.One\n"
+    )
+
+    async def run():
+        async with _client(_config(tmp_path)) as client:
+            page = await _call(client, "find_callers", target="getinstance")
+            assert page["matched_targets"] == ["pkg.One:GetInstance", "pkg.Two:GetInstance"]
+            assert page["total_targets"] == 2
+            (site,) = page["results"]
+            assert site["targets"] == page["matched_targets"]
+
+            page = await _call(client, "find_callers", target="a.p")
+            assert (page["total_locations"], page["matched_targets"]) == (0, [])
+            assert "known program" in page["note"]
+
+            with pytest.raises(RuntimeError, match=r"(?s)Unknown call target.*pkg\.One"):
+                await _call(client, "find_callers", target="pkg.Onne")
+
+    anyio.run(run)
 
 
 def test_set_xref_root_is_limited_to_allowed_roots(tmp_path: Path):

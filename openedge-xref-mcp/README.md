@@ -128,15 +128,50 @@ Boolean environment variables accept `false`, `0`, `no` or `off` to disable.
 | `search_xref` | Free-text search across all entries (paged by `limit`) |
 
 `get_program_xref` and `find_table_usage` return `{"total", "truncated", "results"}`
-and `search_xref` returns `{"truncated", "results"}`. `limit` defaults to 500
+and `search_xref` returns `{"truncated", "results"}`. `get_program_xref` adds
+`program`, the program that was found; `find_callees` and `list_includes` return
+`{"program", "results"}`. `limit` defaults to 500
 (100 for `search_xref`) and is capped at 5000. Every tool publishes an output
 schema. `xref_file` is relative to the indexed root.
 
-`find_callers` returns `{"total_locations", "total_programs", "truncated", "results"}`.
+`find_callers` returns `{"matched_targets", "total_targets", "note", "total_locations",
+"total_programs", "truncated", "results"}`.
 Each result is a place in the source code (`file_name`, `line_number`, `xref_type`)
-with `program_count`, the number of programs compiled with that call, and `programs`,
-the first `programs_per_location` (default 20) of them. `limit` defaults to 100
+with `targets`, the matched targets that are called there, `program_count`, the number
+of programs compiled with that call, and `programs`, the first `programs_per_location`
+(default 20) of them. `limit` defaults to 100
 locations. Locations that affect the most programs come first.
+
+### Names
+
+Names need not be exactly as in the `.xref` file. Case and the kind of slash do not
+matter, and only whole path or package segments match: `Service.cls` does not find
+`OrderService.cls`. An exact name always wins.
+
+`get_program_xref`, `find_callees` and `list_includes` accept, for a program
+`./src/app/service/OrderService.cls`:
+
+- the end of its path: `app/service/OrderService.cls`, `OrderService.cls` (and likewise
+  `order.p` for a procedure);
+- a class name: `app.service.OrderService`, `OrderService`.
+
+If several programs fit, the tool returns an error that lists them; it never picks or
+merges. An unknown name is an error as well, with at most five similar names. So an
+empty result always means: a known program, without such references.
+
+`find_callers` accepts:
+
+- a class, as name or as file; this includes the calls to its members;
+- a method as `Class:Method`, or just `Method` for every class that has it;
+- a procedure, with more or less of its path than in the `RUN` statement. A `RUN` with
+  a shorter path only counts if that path can mean no other indexed program;
+- an internal procedure.
+
+Several targets can match. They are combined, and `matched_targets` (at most 100 of
+`total_targets`) lists them. `note` names similar targets that were left out, for example
+because there was an exact match. If a known program, class, method or procedure is
+never called, the result is empty and `note` says what is known about it. Any other
+name is an error with similar names.
 
 ### How references are attributed
 
@@ -147,6 +182,8 @@ locations. Locations that affect the most programs come first.
 - `RUN VALUE(...)` is dynamic. `find_callees` lists the expression, but
   `find_callers` cannot find such calls, so an empty result does not prove that a
   procedure is unused.
+- A method call through an interface or base class is recorded under that type, so
+  `find_callers` finds it under that name.
 - Sequences are not tables; find them with `search_xref`.
 - An implicit invoke (a call added by the compiler) has line number 0.
 

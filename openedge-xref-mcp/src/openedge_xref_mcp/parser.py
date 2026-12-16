@@ -25,7 +25,7 @@ from collections.abc import Iterator
 from functools import lru_cache
 from pathlib import Path
 
-from .models import CALL_TYPES, XrefEntry
+from .models import CALL_TYPES, DECLARATION_TYPES, XrefEntry
 
 _LINE_RE = re.compile(
     r"""^
@@ -232,6 +232,19 @@ def extract_call_target(entry: XrefEntry) -> str | None:
         if not quoted:
             detail = detail.partition(" ")[0]
     return detail.split(",", 1)[0].strip()
+
+
+# Position of the name in the comma separated detail, after modifiers such as PUBLIC.
+_DECLARED_NAME_POSITION = {"METHOD": 5, "CONSTRUCTOR": 4}
+
+
+def extract_declared_name(entry: XrefEntry) -> str | None:
+    """The method, constructor, internal procedure or function that an entry declares."""
+    if entry.xref_type not in DECLARATION_TYPES:
+        return None
+    position = _DECLARED_NAME_POSITION.get(entry.xref_type, 0)
+    parts = entry.detail.split(",", position + 1)
+    return parts[position].strip() or None if len(parts) > position else None
 
 
 def is_dynamic_target(target: str) -> bool:

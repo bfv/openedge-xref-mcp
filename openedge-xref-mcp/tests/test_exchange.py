@@ -70,6 +70,8 @@ def test_export_and_import_on_another_machine(tmp_path: Path, name: str):
     assert _relative_rows(target.index) == _relative_rows(source.index)
     assert target.index.search("café")
     assert target.index.find_callers("b.p")
+    assert target.index.resolve_program("B.P") == "./b.p"
+    assert target.index.resolve_target("./b.p").targets == ["b.p"]
     assert target.status()["exported_at"] == imported["exported_at"]
 
 

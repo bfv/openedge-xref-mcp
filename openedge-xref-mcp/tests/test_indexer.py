@@ -316,11 +316,13 @@ def test_call_sites_group_programs_by_location(tmp_path: Path):
     index = XrefIndex.build(tmp_path)
 
     assert index.find_call_sites("SENDMAIL") == [
-        CallSite("./mail.i", 7, "RUN", ["./a.p", "./b.p"]),
-        CallSite("./b.p", 9, "RUN", ["./b.p"]),
+        CallSite("./mail.i", 7, "RUN", ["./a.p", "./b.p"], ["SENDMAIL"]),
+        CallSite("./b.p", 9, "RUN", ["./b.p"], ["SENDMAIL"]),
     ]
     assert index.find_call_sites("unknown") == []
 
     (tmp_path / "b.xref").unlink()
     index.refresh()
-    assert index.find_call_sites("sendMail") == [CallSite("./mail.i", 7, "RUN", ["./a.p"])]
+    assert index.find_call_sites("sendMail") == [
+        CallSite("./mail.i", 7, "RUN", ["./a.p"], ["sendMail"])
+    ]
