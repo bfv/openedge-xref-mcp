@@ -1,6 +1,6 @@
 [project]
 name = "openedge-xref-mcp"
-version = "0.1.0"
+dynamic = ["version"]
 description = "MCP server exposing OpenEdge ABL XREF cross-reference information"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -22,8 +22,13 @@ dev = [
 ]
 
 [build-system]
-requires = ["hatchling"]
+requires = ["hatchling", "hatch-vcs"]
 build-backend = "hatchling.build"
+
+# the version is the git tag; the repository root is one level up
+[tool.hatch.version]
+source = "vcs"
+raw-options = { root = ".." }
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/openedge_xref_mcp"]
