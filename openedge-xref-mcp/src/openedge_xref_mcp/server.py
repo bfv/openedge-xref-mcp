@@ -138,8 +138,11 @@ async def get_program_xref(
 async def find_table_usage(
     table: str, ctx: Context, field: str | None = None, limit: int = DEFAULT_LIMIT
 ) -> EntryPage:
-    """Find every program/class that references a database table (optionally a specific field).
+    """Find every program/class that references a table (optionally a specific field).
 
+    `table` is a database table, with or without database name, or a temp-table
+    (for a class member optionally as package.Class:table). With `field`, SEARCH
+    entries are left out, because those name an index rather than a field.
     Returns at most `limit` results; `total` and `truncated` tell whether there are more.
     """
     index = await _in_thread(_service(ctx).wait_ready)

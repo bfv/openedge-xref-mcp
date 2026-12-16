@@ -29,7 +29,7 @@ from .models import XrefEntry
 
 logger = logging.getLogger(__name__)
 
-CACHE_FORMAT = 1
+CACHE_FORMAT = 2
 """Bump when the cache layout or the parsing result changes."""
 
 CachedFiles = dict[str, tuple[Signature, list[XrefEntry]]]

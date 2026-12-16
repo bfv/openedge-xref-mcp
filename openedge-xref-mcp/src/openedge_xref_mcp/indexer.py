@@ -130,7 +130,8 @@ class _FileData:
                 table, field_name = extract_table_field(entry)
                 if table:
                     table_key = table.lower()
-                    table_name = table_key.rsplit(".", 1)[-1]
+                    # without database, or without class for a temp-table member
+                    table_name = table_key.rpartition(":")[2].rpartition(".")[2]
                     keys = (table_key,) if table_name == table_key else (table_key, table_name)
                     for key in keys:
                         by_table.setdefault(key, []).append(entry)

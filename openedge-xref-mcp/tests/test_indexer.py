@@ -228,3 +228,38 @@ def test_watcher_picks_up_rename_to_xref(tmp_path: Path):
         watcher.stop()
 
     assert index.programs() == ["./renamed.p"]
+
+
+def test_hyphenated_table_is_not_mixed_up_with_its_prefix(tmp_path: Path):
+    _write(tmp_path / "a.xref", "./a.p", "10 ACCESS sports2000.Order-Line Line-num")
+    _write(tmp_path / "b.xref", "./b.p", "10 ACCESS sports2000.Order Order-num")
+    index = XrefIndex.build(tmp_path)
+
+    assert [e.source_name for e in index.find_table_usage("order-line")] == ["./a.p"]
+    assert [e.source_name for e in index.find_table_usage("Order-Line", "line-num")] == ["./a.p"]
+    assert [e.source_name for e in index.find_table_usage("sports2000.Order")] == ["./b.p"]
+
+
+def test_index_name_is_not_field_usage(tmp_path: Path):
+    _write(tmp_path / "a.xref", "./a.p", "10 SEARCH sports2020.Order OrderNum")
+    index = XrefIndex.build(tmp_path)
+
+    assert len(index.find_table_usage("Order")) == 1
+    assert index.find_table_usage("Order", "OrderNum") == []
+
+
+def test_temp_table_member_is_found_by_name_and_by_class(tmp_path: Path):
+    _write(tmp_path / "a.xref", "./C.cls", "10 ACCESS DATA-MEMBER pkg.C:tt id TEMPTABLE")
+    index = XrefIndex.build(tmp_path)
+
+    assert len(index.find_table_usage("tt", "id")) == 1
+    assert len(index.find_table_usage("pkg.C:tt")) == 1
+    assert index.find_table_usage("C") == []
+    assert index.find_table_usage("pkg.C") == []
+
+
+def test_implicit_invoke_counts_as_call(tmp_path: Path):
+    _write(tmp_path / "a.xref", "./C.cls", "IMPLICIT INVOKE pkg.Base:Base")
+    index = XrefIndex.build(tmp_path)
+
+    assert index.find_callers("pkg.Base:Base") == ["./C.cls"]

@@ -1,9 +1,14 @@
 from pathlib import Path
 
+import pytest
+
+from openedge_xref_mcp.models import XrefEntry
 from openedge_xref_mcp.parser import (
     extract_call_target,
     extract_table_field,
     parse_file,
+    parse_line,
+    parse_text,
 )
 
 FIXTURE = Path(__file__).parent / "fixtures" / "OrderService.cls.xref"
@@ -39,6 +44,58 @@ def test_extract_table_field_ignores_property_access():
     assert field is None
 
 
+@pytest.mark.parametrize(
+    ("reference", "expected"),
+    [
+        # hyphens and other special characters are part of the name
+        ("ACCESS sports2000.Order-Line Line-num", ("sports2000.Order-Line", "Line-num")),
+        ("CREATE sports2000.Order-Line", ("sports2000.Order-Line", None)),
+        ("UPDATE my-db.a#b$c%d&e_f x#y", ("my-db.a#b$c%d&e_f", "x#y")),
+        # SEARCH names an index, not a field
+        ("SEARCH sports2020.Order OrderNum WHOLE-INDEX", ("sports2020.Order", None)),
+        ("SORT-ACCESS sports2020.Order OrderNum", ("sports2020.Order", "OrderNum")),
+        # temp-tables
+        ("REFERENCE ttdef TEMPTABLE", ("ttdef", None)),
+        ("ACCESS ttdef id TEMPTABLE", ("ttdef", "id")),
+        ("ACCESS DATA-MEMBER a.b.C:tt-x id TEMPTABLE", ("a.b.C:tt-x", "id")),
+        ("CREATE DATA-MEMBER a.b.C:tt TEMPTABLE", ("a.b.C:tt", None)),
+        ("SEARCH DATA-MEMBER a.b.C:tt default TEMPTABLE WHOLE-INDEX", ("a.b.C:tt", None)),
+        # not tables
+        ("ACCESS DATA-MEMBER a.b.C:someVariable", (None, None)),
+        ("ACCESS INHERITED-PROPERTY a.b.C:Instance", (None, None)),
+        ("ACCESS SHARED someVariable", (None, None)),
+        ("ACCESS", (None, None)),
+    ],
+)
+def test_extract_table_field_variants(reference: str, expected: tuple[str | None, str | None]):
+    entry = parse_line(f"./a.p ./a.p 1 {reference}", "x.xref")
+    assert entry is not None
+    assert extract_table_field(entry) == expected
+
+
+def test_implicit_invoke_has_no_line_number():
+    line = "./a.cls ./a.cls IMPLICIT INVOKE pkg.Base:Base"
+    entry = XrefEntry("./a.cls", "./a.cls", 0, "INVOKE", "pkg.Base:Base", "x.xref")
+    assert parse_line(line, "x.xref") == entry
+    assert list(parse_text(line, "x.xref")) == [entry]
+
+
+@pytest.mark.parametrize(
+    ("names", "source", "file"),
+    [
+        ('"C:/my src/a.p" "C:/my src/b.i"', "C:/my src/a.p", "C:/my src/b.i"),
+        ('./a.p "C:/my src/b.i"', "./a.p", "C:/my src/b.i"),
+        ('"./a.p" "./b.i"', "./a.p", "./b.i"),
+        ('./a.p "./b.i"', "./a.p", "./b.i"),
+    ],
+)
+def test_quoted_names(names: str, source: str, file: str):
+    line = f"{names} 3 RUN c.p"
+    entry = XrefEntry(source, file, 3, "RUN", "c.p", "x.xref")
+    assert parse_line(line, "x.xref") == entry
+    assert list(parse_text(line, "x.xref")) == [entry]
+
+
 def test_extract_call_target():
     entries = parse_file(FIXTURE)
     new_entry = next(e for e in entries if e.xref_type == "NEW")
@@ -62,8 +119,6 @@ def _parse_with_regex(line: str):
 
 
 def test_fast_path_matches_regex_parser():
-    from openedge_xref_mcp.parser import parse_line
-
     lines = [
         "./a.p ./a.p 12 ACCESS sports2020.Order OrderNum",
         "./a.p ./a.p 1 BLOCK-LEVEL ON ERROR UNDO, THROW",

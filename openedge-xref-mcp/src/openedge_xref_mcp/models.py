@@ -23,6 +23,7 @@ class XrefEntry(NamedTuple):
     source_name: str
     file_name: str
     line_number: int
+    """0 for an implicit invoke, which has no line number in the .xref file."""
     xref_type: str
     detail: str
     xref_file: str
