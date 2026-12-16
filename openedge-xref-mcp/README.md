@@ -56,6 +56,34 @@ value in the nearest `openedge-project.json` in or above the directory of the fi
 UTF-8 is assumed. After changing `charset`, call `refresh_index` or restart the
 server; the files involved are then reparsed.
 
+### Use without OpenEdge (export and import)
+
+Only the OpenEdge compiler can create `.xref` files, but the server itself does not
+need OpenEdge. To query a code base on a machine without it, move the index there in
+one file:
+
+1. On the machine with the `.xref` files, ask for example: *"Export the xref
+   information to .openedge-xref.json.gz"* (`export_xref`).
+2. Copy that file to the project directory on the other machine, or commit it.
+3. Start the server there. If it finds no `.xref` files below the root, it loads
+   `.openedge-xref.json` or else `.openedge-xref.json.gz` by itself. A file with
+   another name is loaded on request: *"Import the xref information from
+   blabla.json"* (`import_xref`). Such an import lasts until the server restarts.
+
+Relative paths, and the default file, are looked up in the directory of the nearest
+`openedge-project.json` in or above the root, or in the root itself without such a
+project file. So with `--root .builder/.pct0` the export ends up in the project
+directory; the same configuration also works where the build directory does not exist.
+
+- The file is JSON; with a name ending in `.json.gz` it is compressed, which makes it
+  much smaller.
+- An export is a snapshot. `get_index_status` shows `imported_from` and `exported_at`.
+  After replacing the file, call `refresh_index` to read it again.
+- If there are `.xref` files, those are used at startup and the default file is ignored.
+  After an import, `set_xref_root` returns to `.xref` files.
+- An export contains names of tables, fields and programs, and literal texts from the
+  source code. Exclude the latter with `exclude_types: ["STRING"]` before sharing it.
+
 ### Options
 
 | Option | Environment variable | Default |
@@ -75,6 +103,9 @@ Boolean environment variables accept `false`, `0`, `no` or `off` to disable.
   given with `--allow-root` (and below). Symlinks are resolved before the check.
   This keeps a client (or a prompt-injected model) from making the server scan
   arbitrary directories.
+- `export_xref` and `import_xref` only accept `.json` and `.json.gz` files in the project
+  directory, `--root` or an `--allow-root` directory (and below). An export only
+  overwrites an earlier export, never another file.
 - `.xref` files larger than `--max-file-size` are skipped instead of read into memory.
 - Results report `xref_file` relative to the indexed root, not as an absolute path.
 - The cache is JSON, so a damaged or tampered cache file cannot execute code.
@@ -86,6 +117,8 @@ Boolean environment variables accept `false`, `0`, `no` or `off` to disable.
 | `set_xref_root` | Switch to another (allowed) root directory and rebuild the index |
 | `refresh_index` | Incrementally re-scan the current root directory |
 | `get_index_status` | Report root directory, index size and whether indexing is done |
+| `export_xref` | Write the whole index to one file, for a machine without OpenEdge |
+| `import_xref` | Load the index from such a file |
 | `list_programs` | List all indexed source programs/classes |
 | `get_program_xref` | Return XREF entries for a program, optionally filtered by type (paged by `limit`) |
 | `find_table_usage` | Find references to a database table, optionally a field (paged by `limit`) |
@@ -95,15 +128,52 @@ Boolean environment variables accept `false`, `0`, `no` or `off` to disable.
 | `search_xref` | Free-text search across all entries (paged by `limit`) |
 
 `get_program_xref` and `find_table_usage` return `{"total", "truncated", "results"}`
-and `search_xref` returns `{"truncated", "results"}`. `limit` defaults to 500
+and `search_xref` returns `{"truncated", "results"}`. `get_program_xref` adds
+`program`, the program that was found; `find_callees` and `list_includes` return
+`{"program", "results"}`. `limit` defaults to 500
 (100 for `search_xref`) and is capped at 5000. Every tool publishes an output
 schema. `xref_file` is relative to the indexed root.
 
-`find_callers` returns `{"total_locations", "total_programs", "truncated", "results"}`.
+`find_callers` returns `{"matched_targets", "total_targets", "note", "total_locations",
+"total_programs", "truncated", "results"}`.
 Each result is a place in the source code (`file_name`, `line_number`, `xref_type`)
-with `program_count`, the number of programs compiled with that call, and `programs`,
-the first `programs_per_location` (default 20) of them. `limit` defaults to 100
+with `targets`, the matched targets that are called there, `program_count`, the number
+of programs compiled with that call, and `programs`, the first `programs_per_location`
+(default 20) of them. `limit` defaults to 100
 locations. Locations that affect the most programs come first.
+
+### Names
+
+Names need not be exactly as in the `.xref` file. Case and the kind of slash do not
+matter, and only whole path or package segments match: `Service.cls` does not find
+`OrderService.cls`. An exact name always wins.
+
+`get_program_xref`, `find_callees` and `list_includes` accept, for a program
+`./src/app/service/OrderService.cls`:
+
+- the end of its path: `app/service/OrderService.cls`, `OrderService.cls` (and likewise
+  `order.p` for a procedure);
+- a class name: `app.service.OrderService`, `OrderService`.
+
+If several programs fit, the tool returns an error that lists them; it never picks or
+merges. An unknown name is an error as well, with at most five similar names. So an
+empty result always means: a known program, without such references.
+
+`find_callers` accepts:
+
+- a class, as name or as file; this includes the calls to its members;
+- a method as `Class:Method`, or just `Method` for every class that has it;
+- a procedure, with more or less of its path than in the `RUN` statement. A `RUN` with
+  a shorter path only counts if that path can mean no other indexed program;
+- an internal procedure.
+
+Several targets can match. They are combined, and `matched_targets` (at most 100 of
+`total_targets`) lists them. `note` names similar targets that were left out, for example
+because there was an exact match. It also names calls to the same method through a
+related type: a call on an `IFactory` variable is recorded as `IFactory:GetInstance`, also
+when a `Factory` is behind it. If a known program, class, method or procedure is
+never called, the result is empty and `note` says what is known about it. Any other
+name is an error with similar names.
 
 ### How references are attributed
 
@@ -114,6 +184,8 @@ locations. Locations that affect the most programs come first.
 - `RUN VALUE(...)` is dynamic. `find_callees` lists the expression, but
   `find_callers` cannot find such calls, so an empty result does not prove that a
   procedure is unused.
+- A method call through an interface or base class is recorded under that type, so
+  `find_callers` finds it under that name.
 - Sequences are not tables; find them with `search_xref`.
 - An implicit invoke (a call added by the compiler) has line number 0.
 

@@ -82,34 +82,41 @@ def load(path: Path, root: Path) -> CachedFiles | None:
 
 
 def _decode_files(files: dict[str, Any], root: str) -> CachedFiles:
-    intern = sys.intern
     result: CachedFiles = {}
     for key, item in files.items():
         if not is_xref_path(key) or os.path.commonpath([key, root]) != root:
             raise ValueError(f"entry outside root: {key!r}")
         mtime_ns, size, encoding = item["sig"]
-        names = [intern(str(name)) for name in item["names"]]
-        entries = [
-            XrefEntry(
-                names[src],
-                names[fname],
-                int(line),
-                intern(str(xtype)),
-                str(detail),
-                key,
-                names[program],
-            )
-            for src, fname, line, xtype, detail, program in item["rows"]
-        ]
-        result[key] = ((int(mtime_ns), int(size), str(encoding)), entries)
+        result[key] = ((int(mtime_ns), int(size), str(encoding)), decode_entries(item, key))
     return result
+
+
+def decode_entries(item: dict[str, Any], xref_file: str) -> list[XrefEntry]:
+    """The inverse of encode_entries()."""
+    intern = sys.intern
+    names = [intern(str(name)) for name in item["names"]]
+    return [
+        XrefEntry(
+            names[src],
+            names[fname],
+            int(line),
+            intern(str(xtype)),
+            str(detail),
+            xref_file,
+            names[program],
+        )
+        for src, fname, line, xtype, detail, program in item["rows"]
+    ]
 
 
 def save(path: Path, root: Path, files: CachedFiles) -> None:
     """Write the cache atomically (temp file + rename), so readers never see half a file."""
     payload = {
         "header": _header(root),
-        "files": {key: _encode_file(sig, entries) for key, (sig, entries) in files.items()},
+        "files": {
+            key: {"sig": list(sig), **encode_entries(entries)}
+            for key, (sig, entries) in files.items()
+        },
     }
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
@@ -121,7 +128,8 @@ def save(path: Path, root: Path, files: CachedFiles) -> None:
         tmp.unlink(missing_ok=True)
 
 
-def _encode_file(signature: Signature, entries: list[XrefEntry]) -> dict[str, Any]:
+def encode_entries(entries: list[XrefEntry]) -> dict[str, Any]:
+    """Entries of one .xref file in a compact JSON layout; also used for exports."""
     # source and file names repeat on every line: store them once per file
     names: dict[str, int] = {}
     rows = [
@@ -135,7 +143,7 @@ def _encode_file(signature: Signature, entries: list[XrefEntry]) -> dict[str, An
         ]
         for e in entries
     ]
-    return {"sig": list(signature), "names": list(names), "rows": rows}
+    return {"names": list(names), "rows": rows}
 
 
 class IndexCache:

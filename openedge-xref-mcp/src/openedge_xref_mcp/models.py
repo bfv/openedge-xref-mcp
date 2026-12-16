@@ -5,6 +5,17 @@ from __future__ import annotations
 from typing import NamedTuple
 
 CALL_TYPES = frozenset({"RUN", "INVOKE", "NEW"})
+DECLARATION_TYPES = frozenset(
+    {
+        "METHOD",
+        "CONSTRUCTOR",
+        "PROCEDURE",
+        "PRIVATE-PROCEDURE",
+        "FUNCTION",
+        "PRIVATE-FUNCTION",
+    }
+)
+TYPE_DECLARATION_TYPES = frozenset({"CLASS", "INTERFACE"})
 TABLE_REFERENCE_TYPES = frozenset(
     {"ACCESS", "UPDATE", "CREATE", "DELETE", "REFERENCE", "SEARCH", "SORT-ACCESS"}
 )

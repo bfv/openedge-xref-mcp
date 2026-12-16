@@ -14,9 +14,18 @@ from mcp.server.fastmcp import Context, FastMCP
 from typing_extensions import TypedDict  # pydantic requires it on Python < 3.12
 
 from .cache import default_cache_dir
-from .indexer import DEFAULT_MAX_FILE_SIZE, CallSite
+from .exchange import DEFAULT_EXPORT_NAME
+from .indexer import DEFAULT_MAX_FILE_SIZE, CallSite, TargetMatch, XrefIndex
 from .models import XrefEntry
-from .service import IndexStatus, IndexSummary, RefreshResult, ServiceConfig, XrefService
+from .service import (
+    ExportResult,
+    ImportResult,
+    IndexStatus,
+    IndexSummary,
+    RefreshResult,
+    ServiceConfig,
+    XrefService,
+)
 
 SERVER_NAME = "openedge-xref-mcp"
 
@@ -31,6 +40,7 @@ DEFAULT_LIMIT = 500
 DEFAULT_SEARCH_LIMIT = 100
 DEFAULT_CALL_SITE_LIMIT = 100
 DEFAULT_PROGRAMS_PER_SITE = 20
+MAX_MATCHED_TARGETS = 100
 MAX_LIMIT = 5000
 
 T = TypeVar("T")
@@ -58,6 +68,17 @@ class EntryPage(TypedDict):
     results: list[XrefEntryResult]
 
 
+class ProgramEntryPage(EntryPage):
+    program: str
+    """The exact name of the program or class that was found."""
+
+
+class ProgramNames(TypedDict):
+    program: str
+    """The exact name of the program or class that was found."""
+    results: list[str]
+
+
 class SearchPage(TypedDict):
     truncated: bool
     results: list[XrefEntryResult]
@@ -71,9 +92,16 @@ class CallSiteResult(TypedDict):
     program_count: int
     """Number of programs compiled with this call; `programs` may list fewer."""
     programs: list[str]
+    targets: list[str]
+    """Which of `matched_targets` are called here."""
 
 
 class CallSitePage(TypedDict):
+    matched_targets: list[str]
+    """The call targets that the given name stands for, at most 100."""
+    total_targets: int
+    note: str | None
+    """Why there are no results, or which similar targets were left out."""
     total_locations: int
     total_programs: int
     truncated: bool
@@ -119,9 +147,27 @@ def _page(entries: list[XrefEntry], limit: int, root: str) -> EntryPage:
     }
 
 
-def _call_site_page(sites: list[CallSite], limit: int, programs_per_site: int) -> CallSitePage:
+def _query_program(index: XrefIndex, name: str, query: Callable[[str], T]) -> tuple[str, T]:
+    """Run a query on the program that name stands for; returns its exact name as well."""
+    with index.reading():
+        program = index.resolve_program(name)
+        return program, query(program)
+
+
+def _query_calls(index: XrefIndex, name: str) -> tuple[TargetMatch, list[CallSite]]:
+    with index.reading():
+        match = index.resolve_target(name)
+        return match, index.find_call_sites(*match.targets)
+
+
+def _call_site_page(
+    match: TargetMatch, sites: list[CallSite], limit: int, programs_per_site: int
+) -> CallSitePage:
     limit, programs_per_site = _clamp_limit(limit), _clamp_limit(programs_per_site)
     return {
+        "matched_targets": match.targets[:MAX_MATCHED_TARGETS],
+        "total_targets": len(match.targets),
+        "note": match.note,
         "total_locations": len(sites),
         "total_programs": len({program for site in sites for program in site.programs}),
         "truncated": len(sites) > limit,
@@ -132,6 +178,7 @@ def _call_site_page(sites: list[CallSite], limit: int, programs_per_site: int) -
                 xref_type=site.xref_type,
                 program_count=len(site.programs),
                 programs=site.programs[:programs_per_site],
+                targets=site.targets,
             )
             for site in sites[:limit]
         ],
@@ -149,13 +196,43 @@ async def set_xref_root(path: str, ctx: Context) -> IndexSummary:
 
 
 async def refresh_index(ctx: Context) -> RefreshResult:
-    """Re-scan the current root directory, reparsing only new/changed/removed .xref files."""
+    """Re-scan the current root directory, reparsing only new/changed/removed .xref files.
+
+    After import_xref, this reads the export file again instead.
+    """
     return await _in_thread(_service(ctx).refresh)
 
 
 async def get_index_status(ctx: Context) -> IndexStatus:
     """Return the current root directory, index size and whether indexing has finished."""
     return _service(ctx).status()
+
+
+async def export_xref(
+    ctx: Context, path: str = DEFAULT_EXPORT_NAME, exclude_types: list[str] | None = None
+) -> ExportResult:
+    """Export all XREF information to one file, for use on a machine without OpenEdge.
+
+    `path` must end in .json, or in .json.gz for a much smaller, compressed file. A
+    relative path starts at the OpenEdge project directory (or else the root directory).
+    With the default name, a server that finds no .xref files loads the file by itself;
+    any other name needs import_xref. An earlier export is overwritten, other files are not.
+
+    `exclude_types` leaves out xref-types, e.g. ["STRING"] to keep texts from the source
+    code out of a file that is shared with others.
+    """
+    return await _in_thread(_service(ctx).export_index, path, exclude_types or ())
+
+
+async def import_xref(ctx: Context, path: str | None = None) -> ImportResult:
+    """Load XREF information from a file made by export_xref, replacing the current index.
+
+    Without `path`, the default file (.openedge-xref.json or .openedge-xref.json.gz) is
+    used. A relative path starts at the OpenEdge project directory (or else the root
+    directory). The import lasts until the server restarts; set_xref_root returns to
+    .xref files.
+    """
+    return await _in_thread(_service(ctx).import_index, path)
 
 
 async def list_programs(ctx: Context) -> list[str]:
@@ -166,8 +243,14 @@ async def list_programs(ctx: Context) -> list[str]:
 
 async def get_program_xref(
     program: str, ctx: Context, xref_type: str | None = None, limit: int = DEFAULT_LIMIT
-) -> EntryPage:
+) -> ProgramEntryPage:
     """Return the XREF entries recorded for a given program or class.
+
+    `program` can be a name from list_programs, the end of its path
+    ("service/Order.cls", "order.p") or a class name ("app.service.Order", "Order");
+    case and kind of slash do not matter. The `program` in the result is the one that
+    was found. An unknown or ambiguous name is an error that lists similar or fitting
+    names, so an empty result means a known program without such entries.
 
     This includes the references in its include files: `file_name` and `line_number`
     tell where a reference is located.
@@ -175,8 +258,10 @@ async def get_program_xref(
     Returns at most `limit` results; `total` and `truncated` tell whether there are more.
     """
     index = await _in_thread(_service(ctx).wait_ready)
-    entries = await _in_thread(index.get_program_entries, program, xref_type)
-    return _page(entries, limit, str(index.root))
+    found, entries = await _in_thread(
+        _query_program, index, program, lambda name: index.get_program_entries(name, xref_type)
+    )
+    return {"program": found, **_page(entries, limit, str(index.root))}
 
 
 async def find_table_usage(
@@ -202,32 +287,54 @@ async def find_callers(
 ) -> CallSitePage:
     """Find where the given procedure, class, or method is called (RUN, NEW, or INVOKE).
 
+    `target` can be a procedure ("order.p", or with any part of its path), an internal
+    procedure, a class ("app.Order", "Order" or its file), which includes the calls to
+    its members, or a method ("app.Order:Save", or just "Save" for every class that has
+    it). Case does not matter. An exact target wins over targets that end with the name.
+    Check `matched_targets`: a short name can match unrelated targets. Every result
+    tells in `targets` which of them it calls, and `note` names targets that were left
+    out: similar names, and the same method called through an interface, base class or
+    subclass. Call again with those names for a complete picture.
+
     Returns the locations in the source code, those affecting the most programs first.
     A call in an include file counts for every program that uses it: `program_count`
     is their number, `programs` the first `programs_per_location` of them. At most
     `limit` locations are returned; the totals always cover everything.
 
-    RUN VALUE(...) is dynamic, so such calls are not found: an empty result is no
-    proof of disuse.
+    An unknown name is an error that lists similar names. An empty result means that
+    the name is known, but that no call to it was found, as `note` explains. That is no
+    proof of disuse: RUN VALUE(...) is dynamic, so such calls are not found, and a
+    method call through an interface or base class is recorded under that type.
     """
     index = await _in_thread(_service(ctx).wait_ready)
-    sites = await _in_thread(index.find_call_sites, target)
-    return _call_site_page(sites, limit, programs_per_location)
+    match, sites = await _in_thread(_query_calls, index, target)
+    return _call_site_page(match, sites, limit, programs_per_location)
 
 
-async def find_callees(program: str, ctx: Context) -> list[str]:
+async def find_callees(program: str, ctx: Context) -> ProgramNames:
     """List procedures, classes, or methods that the given program RUNs, NEWs, or INVOKEs.
 
     Dynamic calls are listed as their expression, e.g. "VALUE(lcProgram)".
+
+    `program` is given as for get_program_xref: an exact name, the end of its path or a
+    class name. The result tells which program was found; an unknown or ambiguous name
+    is an error that lists similar or fitting names.
     """
     index = await _in_thread(_service(ctx).wait_ready)
-    return await _in_thread(index.find_callees, program)
+    found, callees = await _in_thread(_query_program, index, program, index.find_callees)
+    return {"program": found, "results": callees}
 
 
-async def list_includes(program: str, ctx: Context) -> list[str]:
-    """List include files ({...}) used by the given program or class, also nested ones."""
+async def list_includes(program: str, ctx: Context) -> ProgramNames:
+    """List include files ({...}) used by the given program or class, also nested ones.
+
+    `program` is given as for get_program_xref: an exact name, the end of its path or a
+    class name. The result tells which program was found; an unknown or ambiguous name
+    is an error that lists similar or fitting names.
+    """
     index = await _in_thread(_service(ctx).wait_ready)
-    return await _in_thread(index.get_includes, program)
+    found, includes = await _in_thread(_query_program, index, program, index.get_includes)
+    return {"program": found, "results": includes}
 
 
 async def search_xref(
@@ -254,6 +361,8 @@ TOOLS = (
     set_xref_root,
     refresh_index,
     get_index_status,
+    export_xref,
+    import_xref,
     list_programs,
     get_program_xref,
     find_table_usage,
