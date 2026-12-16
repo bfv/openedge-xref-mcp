@@ -55,7 +55,7 @@ def is_export(path: Path) -> bool:
             compressed = fh.read(2) == _GZIP_MAGIC
         with gzip.open(path, "rb") if compressed else open(path, "rb") as fh:
             return fh.read(len(_PREFIX)) == _PREFIX
-    except (OSError, EOFError, zlib.error):
+    except OSError, EOFError, zlib.error:
         return False
 
 
