@@ -169,7 +169,9 @@ empty result always means: a known program, without such references.
 
 Several targets can match. They are combined, and `matched_targets` (at most 100 of
 `total_targets`) lists them. `note` names similar targets that were left out, for example
-because there was an exact match. If a known program, class, method or procedure is
+because there was an exact match. It also names calls to the same method through a
+related type: a call on an `IFactory` variable is recorded as `IFactory:GetInstance`, also
+when a `Factory` is behind it. If a known program, class, method or procedure is
 never called, the result is empty and `note` says what is known about it. Any other
 name is an error with similar names.
 

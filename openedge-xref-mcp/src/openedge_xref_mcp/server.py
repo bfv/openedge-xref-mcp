@@ -292,8 +292,9 @@ async def find_callers(
     its members, or a method ("app.Order:Save", or just "Save" for every class that has
     it). Case does not matter. An exact target wins over targets that end with the name.
     Check `matched_targets`: a short name can match unrelated targets. Every result
-    tells in `targets` which of them it calls, and `note` names similar targets that
-    were left out; call again with one of those names if needed.
+    tells in `targets` which of them it calls, and `note` names targets that were left
+    out: similar names, and the same method called through an interface, base class or
+    subclass. Call again with those names for a complete picture.
 
     Returns the locations in the source code, those affecting the most programs first.
     A call in an include file counts for every program that uses it: `program_count`

@@ -304,3 +304,68 @@ def test_names_follow_changed_and_removed_files(tmp_path: Path):
     index.refresh()
     with pytest.raises(UnknownNameError):
         index.resolve_target("app.Order")
+
+
+def _type_hierarchy(root: Path) -> XrefIndex:
+    _write(root, "./src/core/IFactory.cls", "1 INTERFACE core.IFactory,,,,")
+    _write(root, "./src/core/Base.cls", "1 CLASS core.Base,,IMPLEMENTS core.IFactory core.IX,,,,")
+    _write(root, "./src/core/Factory.cls", "1 CLASS core.Factory,INHERITS core.Base,,,,,")
+    _write(root, "./src/core/Other.cls", "1 CLASS core.Other,,IMPLEMENTS core.IFactory,,,,")
+    _write(
+        root,
+        "./src/main.p",
+        "1 NEW core.Factory",
+        "2 INVOKE core.Factory:Get,INPUT character",
+        "3 INVOKE core.IFactory:Get,INPUT character",
+        "4 INVOKE core.Other:Get",
+        "5 INVOKE core.Unrelated:Get",
+        "6 INVOKE core.IFactory:Reset",
+    )
+    return XrefIndex.build(root)
+
+
+def test_note_names_calls_through_related_types(tmp_path: Path):
+    index = _type_hierarchy(tmp_path)
+
+    # the interface is implemented by the base class, so it is found indirectly
+    match = index.resolve_target("core.Factory:Get")
+    assert match.targets == ["core.Factory:Get"]
+    assert match.note is not None and match.note.endswith("recorded as core.IFactory:Get.")
+
+    # and the other way around, for every implementation
+    match = index.resolve_target("core.IFactory:Get")
+    assert match.targets == ["core.IFactory:Get"]
+    assert match.note is not None
+    assert match.note.endswith("recorded as core.Factory:Get, core.Other:Get.")
+
+    # a class as a whole: everything called on its supertypes
+    for name in ("core.Factory", "Factory"):
+        match = index.resolve_target(name)
+        assert match.targets == ["core.Factory", "core.Factory:Get"]
+        assert match.note is not None
+        assert match.note.endswith("recorded as core.IFactory:Get, core.IFactory:Reset.")
+
+    # nothing is left out here
+    assert index.resolve_target("Get").note is None
+    assert index.resolve_target("core.Unrelated:Get").note is None
+
+
+def test_uncalled_class_mentions_calls_through_its_interface(tmp_path: Path):
+    match = _type_hierarchy(tmp_path).resolve_target("Base")
+    assert match.targets == []
+    assert match.note is not None and "known program" in match.note
+    assert "recorded as core.IFactory:Get, core.IFactory:Reset." in match.note
+
+
+def test_related_types_follow_a_changed_file(tmp_path: Path):
+    index = _type_hierarchy(tmp_path)
+    _write(tmp_path, "./src/core/Base.cls", "1 CLASS core.Base,,,,,,")
+    index.refresh()
+    assert index.resolve_target("core.Factory:Get").note is None
+
+
+def test_circular_inheritance_does_not_hang(tmp_path: Path):
+    _write(tmp_path, "./a.cls", "1 CLASS a,INHERITS b,,,,,", "2 INVOKE a:Run")
+    _write(tmp_path, "./b.cls", "1 CLASS b,INHERITS a,,,,,", "2 INVOKE b:Run")
+    match = XrefIndex.build(tmp_path).resolve_target("a:Run")
+    assert match.note is not None and "b:Run" in match.note

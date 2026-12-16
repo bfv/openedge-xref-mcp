@@ -25,7 +25,7 @@ from collections.abc import Iterator
 from functools import lru_cache
 from pathlib import Path
 
-from .models import CALL_TYPES, DECLARATION_TYPES, XrefEntry
+from .models import CALL_TYPES, DECLARATION_TYPES, TYPE_DECLARATION_TYPES, XrefEntry
 
 _LINE_RE = re.compile(
     r"""^
@@ -245,6 +245,22 @@ def extract_declared_name(entry: XrefEntry) -> str | None:
     position = _DECLARED_NAME_POSITION.get(entry.xref_type, 0)
     parts = entry.detail.split(",", position + 1)
     return parts[position].strip() or None if len(parts) > position else None
+
+
+def extract_supertypes(entry: XrefEntry) -> tuple[str, list[str]] | None:
+    """The class or interface that an entry declares, and what it inherits or implements.
+
+    For example "app.Order,INHERITS app.Base,IMPLEMENTS app.IOrder app.IData,,,,".
+    """
+    if entry.xref_type not in TYPE_DECLARATION_TYPES:
+        return None
+    name, *parts = entry.detail.split(",")
+    supertypes: list[str] = []
+    for part in parts:
+        keyword, _, names = part.strip().partition(" ")
+        if keyword in {"INHERITS", "IMPLEMENTS"}:
+            supertypes += names.split()
+    return name.strip(), supertypes
 
 
 def is_dynamic_target(target: str) -> bool:

@@ -26,7 +26,13 @@ from dataclasses import dataclass
 from itertools import chain, islice
 from pathlib import Path
 
-from .models import CALL_TYPES, DECLARATION_TYPES, TABLE_REFERENCE_TYPES, XrefEntry
+from .models import (
+    CALL_TYPES,
+    DECLARATION_TYPES,
+    TABLE_REFERENCE_TYPES,
+    TYPE_DECLARATION_TYPES,
+    XrefEntry,
+)
 from .names import (
     AmbiguousNameError,
     TargetName,
@@ -42,6 +48,7 @@ from .names import (
 from .parser import (
     extract_call_target,
     extract_declared_name,
+    extract_supertypes,
     extract_table_field,
     is_dynamic_target,
     parse_text,
@@ -149,7 +156,7 @@ class _FileData:
     by_table: PerFile
     by_table_field: PerFile  # _table_field_key(table, field) -> entries
     by_target: PerFile  # lower(call target) -> entries, without dynamic targets
-    declarations: list[XrefEntry]  # of methods, procedures and functions
+    declarations: list[XrefEntry]  # of classes, methods, procedures and functions
     calls: dict[str, dict[str, None]]  # program -> ordered set of call targets
     includes: dict[str, dict[str, None]]  # program -> ordered set of include names
     lower_names: dict[str, str]  # program and source names -> lowercased
@@ -159,6 +166,8 @@ class _FileData:
     search_offsets: list[int] | None = None
     # lower(declared name) -> entries; built on the first lookup of an uncalled name
     by_declared: PerFile | None = None
+    # lower(class or interface) -> its supertypes, lowercased; built on first use
+    supertypes: dict[str, list[str]] | None = None
 
     @classmethod
     def from_entries(cls, path: Path, signature: Signature, entries: list[XrefEntry]) -> _FileData:
@@ -172,7 +181,7 @@ class _FileData:
         calls: dict[str, dict[str, None]] = {}
         includes: dict[str, dict[str, None]] = {}
         table_types, call_types = TABLE_REFERENCE_TYPES, CALL_TYPES
-        declaration_types = DECLARATION_TYPES
+        declaration_types = DECLARATION_TYPES | TYPE_DECLARATION_TYPES
         last_program: str | None = None
         program_entries: list[XrefEntry] = []
         for entry in entries:
@@ -239,6 +248,17 @@ class _FileData:
                     self.by_declared.setdefault(name.lower(), []).append(entry)
         return self.by_declared
 
+    def declared_types(self) -> dict[str, list[str]]:
+        """Supertypes by declared class or interface. Callers must hold the index lock."""
+        if self.supertypes is None:
+            self.supertypes = {}
+            for entry in self.declarations:
+                declared = extract_supertypes(entry)
+                if declared:
+                    name, supertypes = declared
+                    self.supertypes[name.lower()] = [s.lower() for s in supertypes]
+        return self.supertypes
+
     def detail_matches(self, needle: str) -> Iterator[int]:
         """Indices of entries whose lowercased detail contains needle, in order.
 
@@ -268,6 +288,17 @@ class _FileData:
 
 def _table_field_key(table: str, field_name: str) -> str:
     return f"{table.lower()}\0{field_name.lower()}"
+
+
+def _reachable(start: str, graph: dict[str, list[str]]) -> set[str]:
+    """Everything that start leads to, directly or not, without start itself."""
+    found: set[str] = set()
+    pending = [start]
+    while pending:
+        new = set(graph.get(pending.pop(), ())) - found
+        found |= new
+        pending += new
+    return found - {start}
 
 
 def _link(index: dict[str, dict], key: str, file_key: str, value: object) -> None:
@@ -549,11 +580,51 @@ class XrefIndex:
                 note = self._uncalled_note(name, wanted, programs)
                 if wanted.member:  # a call may be recorded for an interface or a base class
                     others = [key for key in self._by_target if key.endswith(f":{wanted.member}")]
+            related = self._related_targets(wanted, targets)
+            if related:
+                labels = sorted(self._target_label(key) for key in related)
+                through = (
+                    "Not included: calls that may end up here through a related class or "
+                    f"interface, recorded as {enumerate_names(labels, 10)}."
+                )
+                note = f"{note} {through}" if note else through
+            others = [key for key in others if key not in related and key not in targets]
             if others:
-                labels = sorted({self._target_label(key) for key in others} - set(targets))
+                labels = sorted({self._target_label(key) for key in others})
                 left_out = f"Not included, but possibly also meant: {enumerate_names(labels, 10)}."
                 note = f"{note} {left_out}" if note else left_out
             return TargetMatch(sorted({self._target_label(key) for key in targets}), note)
+
+    def _related_targets(self, wanted: TargetName, targets: list[str]) -> set[str]:
+        """Keys of other targets that may run the same members.
+
+        A call is recorded under the type of the variable, so a call to Factory:Get can be
+        recorded as IFactory:Get. For a method, that concerns its supertypes and subtypes;
+        for a class as a whole, everything called on its supertypes.
+        """
+        supertypes: dict[str, list[str]] = {}
+        for data in self._files.values():
+            supertypes.update(data.declared_types())
+        if targets:
+            owners = {key.partition(":")[0] for key in targets}
+        else:
+            owners = {t for t in supertypes if f".{t}".endswith(f".{wanted.owner}")}
+        subtypes: dict[str, list[str]] = {}
+        for name, parents in supertypes.items():
+            for parent in parents:
+                subtypes.setdefault(parent, []).append(name)
+
+        related: set[str] = set()
+        for owner in owners:
+            ancestors = _reachable(owner, supertypes)
+            members = {key.partition(":")[2] for key in targets if key.startswith(f"{owner}:")}
+            if wanted.member:
+                members.add(wanted.member)
+            for name in ancestors | _reachable(owner, subtypes):
+                related.update(f"{name}:{member}" for member in members)
+            if not wanted.member and wanted.owner in (owner, owner.rpartition(".")[2]):
+                related.update(k for k in self._by_target if k.partition(":")[0] in ancestors)
+        return {key for key in related if key in self._by_target and ":" in key} - set(targets)
 
     def _match_targets(self, wanted: TargetName) -> tuple[list[str], list[str]]:
         """Keys of the targets with exactly this name, and of those that end with it."""
